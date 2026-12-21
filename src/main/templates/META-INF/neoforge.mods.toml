@@ -20,6 +20,20 @@ config="${mod_id}.mixins.json"
 #file="META-INF/accesstransformer.cfg"
 
 [[dependencies.${mod_id}]]
+    modId="abysslib_reginth"
+    type="required"
+    versionRange="[2.0.0-dev,3)"
+    ordering="AFTER"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
+    modId="abysslib_atlas"
+    type="required"
+    versionRange="[2.0.0-dev,3)"
+    ordering="AFTER"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
     modId="neoforge"
     type="required"
     versionRange="[${neo_version},)"

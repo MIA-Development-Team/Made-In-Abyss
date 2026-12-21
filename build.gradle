@@ -38,6 +38,9 @@ sourceSets.main {
 }
 
 repositories {
+	mavenLocal {
+		content { includeModuleByRegex "com[.]altnoir", "abysslib-.*" }
+	}
 	exclusiveContent {
 		forRepository {
 			maven { url = uri('third_party/simplebedrockmodel/maven') }

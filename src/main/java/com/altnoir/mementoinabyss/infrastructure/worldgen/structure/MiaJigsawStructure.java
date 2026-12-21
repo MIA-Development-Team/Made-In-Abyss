@@ -1,5 +1,6 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.structure;
 
+import com.altnoir.abysslib.structure.CaveFloorSearch;
 import com.altnoir.mementoinabyss.init.MiaStructureTypes;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;

@@ -1,5 +1,6 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.structure;
 
+import com.altnoir.abysslib.structure.CaveFloorSearch;
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.structure.wall.AbyssWallPlanConfig;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.structure.wall.AbyssWindmillStructure;
