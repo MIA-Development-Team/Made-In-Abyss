@@ -38,16 +38,6 @@ sourceSets.main {
 }
 
 repositories {
-	mavenLocal {
-		content { includeModuleByRegex "com[.]altnoir", "abysslib-.*" }
-	}
-	exclusiveContent {
-		forRepository {
-			maven { url = uri('third_party/simplebedrockmodel/maven') }
-		}
-		filter { includeModule('com.github.mcmodderanchor', 'simplebedrockmodel') }
-	}
-	mavenCentral()
 	maven { url = "https://maven.createmod.net" } // Flywheel
 	maven { url = "https://maven.ringlo.im/releases" } // AbyssLib, Recall
 	maven { url = "https://api.modrinth.com/maven" } // Jade
@@ -153,12 +143,7 @@ configurations {
 }
 
 dependencies {
-	def simpleBedrockModel = 'com.github.mcmodderanchor:simplebedrockmodel:2.5.0-neoforge-mc26.1'
-	compileOnly simpleBedrockModel
-	localRuntime simpleBedrockModel
-	jarJar(simpleBedrockModel) {
-		version { strictly '[2.5.0-neoforge-mc26.1]' }
-	}
+	implementation jarJar("com.github.mcmodderanchor:SimpleBedrockModel-${minecraft_version}-NeoForge:${sbm_version}")
 	implementation "com.altnoir:abysslib-${minecraft_version}:${abysslib_version}"
 	implementation "im.ringlo.recall:Recall-${minecraft_version}-NeoForge:${recall_version}"
 
