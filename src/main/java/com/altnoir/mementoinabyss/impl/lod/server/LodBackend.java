@@ -9,7 +9,9 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.*;
 import net.minecraft.SharedConstants;
 import net.minecraft.nbt.CompoundTag;
@@ -42,6 +44,10 @@ final class LodBackend {
     private final int sectionCount;
     private final PalettedContainerFactory palettes;
     private final Long2ObjectLinkedOpenHashMap<Entry> cache = new Long2ObjectLinkedOpenHashMap<>();
+    // Keep only fingerprints after the much larger terrain column is evicted.
+    private final Long2ObjectLinkedOpenHashMap<Summary> summaries =
+            new Long2ObjectLinkedOpenHashMap<>();
+    final UUID world;
     private final Map<Long, Job> pending = new LinkedHashMap<>();
     // A superseded generation job still occupies a generation slot until its worker exits.
     private final ArrayList<CompletableFuture<?>> generation = new ArrayList<>();
@@ -52,6 +58,7 @@ final class LodBackend {
 
     LodBackend(ServerLevel level) {
         this.level = level;
+        world = level.getServer().overworld().getDataStorage().computeIfAbsent(LodWorldId.TYPE).id;
         height = LevelHeightAccessor.create(level.getMinY(), level.getHeight());
         sectionCount = height.getSectionsCount();
         palettes = level.palettedContainerFactory();
@@ -62,6 +69,32 @@ final class LodBackend {
 
     private @Nullable ChunkAccess live(ChunkPos pos) {
         return level.getChunkSource().getChunkNow(pos.x(), pos.z());
+    }
+
+    private record Summary(long revision, boolean live, boolean relit, long[][] levels) {}
+
+    void remember(long key, long revision, List<Integer> cells, long[] hashes) {
+        var summary = summaries.get(key);
+        if (summary == null || summary.revision != revision) return;
+        for (int i = 0; i < hashes.length; i++) {
+            if (hashes[i] == 0 || cells.get(i) == 0) continue;
+            int level = Integer.numberOfTrailingZeros(cells.get(i));
+            if (summary.levels[level] == null) summary.levels[level] = new long[sectionCount];
+            summary.levels[level][i] = hashes[i];
+        }
+    }
+
+    long validatedRevision(long key, List<Integer> cells, long[] hashes) {
+        var summary = summaries.getAndMoveToLast(key);
+        if (summary == null || summary.live != (live(ChunkPos.unpack(key)) != null)) return 0;
+        for (int i = 0; i < cells.size(); i++) {
+            int cell = cells.get(i);
+            if (cell == 0) continue;
+            var level = summary.levels[Integer.numberOfTrailingZeros(cell)];
+            if (level == null || hashes[i] == 0 || level[i] != hashes[i]) return 0;
+        }
+        hits++;
+        return summary.revision;
     }
 
     private static final class Entry {
@@ -352,7 +385,10 @@ final class LodBackend {
     boolean invalidateNeighbor(long key) {
         var job = pending.get(key);
         var entry = cache.get(key);
-        if ((job == null || !job.generating) && (entry == null || !entry.relit)) return false;
+        var summary = summaries.get(key);
+        if ((job == null || !job.generating)
+                && (entry == null || !entry.relit)
+                && (summary == null || !summary.relit)) return false;
         invalidateColumn(key, -1);
         return true;
     }
@@ -364,6 +400,7 @@ final class LodBackend {
     }
 
     private void invalidateColumn(long key, int section) {
+        summaries.remove(key);
         Job job = pending.remove(key);
         if (job != null) job.invalidate();
         Entry entry = cache.get(key);
@@ -398,6 +435,11 @@ final class LodBackend {
                 if (job.live) loaded++;
                 else if (job.generated) generated++;
                 else saved++;
+                summaries.putAndMoveToLast(
+                        job.pos.pack(),
+                        new Summary(result.revision(), job.live, job.generating, new long[5][]));
+                if (summaries.size() > Math.min(32768, 1_000_000 / sectionCount))
+                    summaries.removeFirst();
                 Entry old =
                         cache.putAndMoveToLast(
                                 job.pos.pack(), new Entry(result, job.live, job.generating));
@@ -425,6 +467,7 @@ final class LodBackend {
         pending.clear();
         generation.clear();
         cache.clear();
+        summaries.clear();
         bytes = 0;
     }
 }

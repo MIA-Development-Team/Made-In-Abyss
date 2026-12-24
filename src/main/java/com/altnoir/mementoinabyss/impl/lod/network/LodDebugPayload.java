@@ -6,7 +6,7 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 
 /** Low-frequency server state used only by the F3 cross-dimension LOD entry. */
-public record CrossDimensionLodDebugPayload(
+public record LodDebugPayload(
         String linkId,
         int loaded,
         int saved,
@@ -19,13 +19,10 @@ public record CrossDimensionLodDebugPayload(
         int active,
         int retrying)
         implements CustomPacketPayload {
-    public static final Type<CrossDimensionLodDebugPayload> TYPE =
+    public static final Type<LodDebugPayload> TYPE =
             new Type<>(MementoInAbyss.asResource("cross_dimension_lod_debug"));
-    public static final StreamCodec<RegistryFriendlyByteBuf, CrossDimensionLodDebugPayload>
-            STREAM_CODEC =
-                    StreamCodec.ofMember(
-                            CrossDimensionLodDebugPayload::encode,
-                            CrossDimensionLodDebugPayload::decode);
+    public static final StreamCodec<RegistryFriendlyByteBuf, LodDebugPayload> STREAM_CODEC =
+            StreamCodec.ofMember(LodDebugPayload::encode, LodDebugPayload::decode);
 
     private void encode(RegistryFriendlyByteBuf buffer) {
         buffer.writeUtf(linkId, 256);
@@ -41,8 +38,8 @@ public record CrossDimensionLodDebugPayload(
         buffer.writeVarInt(retrying);
     }
 
-    private static CrossDimensionLodDebugPayload decode(RegistryFriendlyByteBuf buffer) {
-        return new CrossDimensionLodDebugPayload(
+    private static LodDebugPayload decode(RegistryFriendlyByteBuf buffer) {
+        return new LodDebugPayload(
                 buffer.readUtf(256),
                 buffer.readVarInt(),
                 buffer.readVarInt(),

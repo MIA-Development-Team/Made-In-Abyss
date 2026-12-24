@@ -5,7 +5,7 @@ import com.altnoir.mementoinabyss.impl.lod.LodColumn;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.network.*;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload.Section;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.*;
 import java.util.concurrent.*;
@@ -26,10 +26,13 @@ final class LodStream {
     final LodLink link;
     final LodBackend backend;
     private final Consumer<CustomPacketPayload> outbound;
+    private final int byteLimit, batchLimit;
     private final Long2ObjectOpenHashMap<Column> columns = new Long2ObjectOpenHashMap<>();
     private final PriorityQueue<Column> queue =
             new PriorityQueue<>(Comparator.comparingDouble(Column::priority));
     private final PriorityQueue<Column> generationQueue = new PriorityQueue<>(queue.comparator());
+    private final PriorityQueue<Column> probes = new PriorityQueue<>(queue.comparator());
+    private final LinkedHashMap<Long, Check> checks = new LinkedHashMap<>();
     private final Deque<Column> deferred = new ArrayDeque<>();
     private final Set<Column> active = new LinkedHashSet<>();
     private final PriorityQueue<Column> retries =
@@ -38,19 +41,24 @@ final class LodStream {
     private LodView view, planned;
     private int radius, requestedRadius;
 
-    private record Prepared(long revision, List<Section> sections) {}
+    private record Check(long deadline, List<LodCachePayload.Request> requests) {}
+
+    private record Prepared(long revision, List<Section> sections, long[] hashes) {}
 
     private final class Column {
         final long key;
         LodPlanner.Demand demand;
         List<Integer> confirmed = List.of(), sending = List.of();
-        long confirmedId;
+        long confirmedId, probeId;
+        List<Integer> checked = List.of();
+        long[] hashes = new long[0];
+        long[] sendingHashes;
         int failures, cursor;
         long revision, retryAt, deadline, transferId;
         boolean dirty, queued, needsGeneration;
         CompletionStage<@Nullable LodColumn> source;
         CompletableFuture<@Nullable Prepared> work;
-        CrossDimensionLodTransfer transfer;
+        LodTransfer transfer;
 
         Column(long key) {
             this.key = key;
@@ -63,6 +71,7 @@ final class LodStream {
         void reset() {
             if (work != null && work.cancel(false)) backend.release(key, source);
             sending = List.of();
+            sendingHashes = null;
             source = null;
             work = null;
             transfer = null;
@@ -71,13 +80,20 @@ final class LodStream {
         }
     }
 
-    LodStream(LodLink link, LodBackend backend, Consumer<CustomPacketPayload> outbound) {
+    LodStream(
+            LodLink link,
+            LodBackend backend,
+            boolean local,
+            Consumer<CustomPacketPayload> outbound) {
         this.outbound = outbound;
+        // Local packets still obey the per-packet size and the in-flight column window.
+        byteLimit = local ? Integer.MAX_VALUE : MAX_BYTES;
+        batchLimit = local ? Integer.MAX_VALUE : MAX_BATCHES;
         this.link = link;
         this.backend = backend;
     }
 
-    void view(CrossDimensionLodViewPayload update, long now, Vec3 anchor) {
+    void view(LodViewPayload update, long now, Vec3 anchor) {
         if (update.sequence() <= sequence
                 || now - lastView < 2
                 || !update.view().near(anchor.x, anchor.y, anchor.z, 64)) return;
@@ -92,10 +108,16 @@ final class LodStream {
     }
 
     private void enqueue(Column c) {
-        if (c.demand == null || c.queued || c.retryAt != 0 || active.contains(c)) return;
+        if (c.demand == null || c.probeId != 0 || c.queued || c.retryAt != 0 || active.contains(c))
+            return;
         if (c.dirty || !c.confirmed.equals(c.demand.cells())) {
             c.queued = true;
-            (c.needsGeneration ? generationQueue : queue).add(c);
+            // A projection change during IO can expose sections outside the previous probe.
+            // A miss is authoritative only for the layout the client actually looked up.
+            if (c.failures == 0
+                    && !c.checked.equals(c.demand.cells())
+                    && (c.revision == 0 || c.demand.needsData(c.confirmed))) probes.add(c);
+            else (c.needsGeneration ? generationQueue : queue).add(c);
         }
     }
 
@@ -128,6 +150,7 @@ final class LodStream {
         int minY = link.sourceHeight().minY() + link.displayYOffset();
         int maxY = link.sourceHeight().maxY() + link.displayYOffset();
         double keep = radius + 128.0;
+        probes.clear();
         queue.clear();
         generationQueue.clear();
         deferred.clear();
@@ -166,6 +189,7 @@ final class LodStream {
             c.retryAt = 0;
             enqueue(c);
         }
+        probe(now);
         send(now);
         schedule(generationQueue, generationSlots);
         if (backend.canRead()) {
@@ -174,15 +198,81 @@ final class LodStream {
         schedule(queue, MAX_WORK);
     }
 
+    // Run ahead of the 48-column terrain window. A slow disk must not occupy a worldgen slot.
+    private void probe(long now) {
+        while (!checks.isEmpty()) {
+            var first = checks.firstEntry();
+            if (first.getValue().deadline > now) break;
+            finishCheck(first.getKey(), List.of());
+        }
+        if (probes.isEmpty()) return;
+        int batch = LodCachePayload.batchSize(link.sourceHeight().height() / 16);
+        for (int i = 0; i < 4 && checks.size() < 8 && !probes.isEmpty(); i++) {
+            long id = ++nextId;
+            var requests = new ArrayList<LodCachePayload.Request>(batch);
+            while (requests.size() < batch && !probes.isEmpty()) {
+                var c = probes.remove();
+                c.queued = false;
+                c.probeId = id;
+                requests.add(new LodCachePayload.Request(c.key, c.demand.cells()));
+            }
+            checks.put(id, new Check(now + 100, requests));
+            outbound.accept(
+                    new LodCachePayload(
+                            link.id().toString(), backend.world, epoch, id, radius, requests));
+        }
+    }
+
+    void receive(LodCachePayload.Reply reply) {
+        if (reply.epoch() == epoch) finishCheck(reply.id(), reply.hashes());
+    }
+
+    private void finishCheck(long id, List<long[]> hashes) {
+        var check = checks.remove(id);
+        if (check == null) return;
+        for (int i = 0; i < check.requests.size(); i++) {
+            var request = check.requests.get(i);
+            var c = columns.get(request.key());
+            if (c == null || c.probeId != id) continue;
+            c.probeId = 0;
+            c.checked = request.cells();
+            var offered = i < hashes.size() ? hashes.get(i) : null;
+            if (offered != null && offered.length == request.cells().size()) {
+                // The client already published this baseline. Only exact validated levels can
+                // skip a read. Zero hashes force a patch for missing or coarse data.
+                c.confirmedId = id;
+                c.confirmed = request.cells();
+                c.hashes = offered;
+                c.revision = backend.validatedRevision(c.key, c.confirmed, offered);
+                c.dirty = c.revision == 0;
+                if (!c.dirty) c.needsGeneration = false;
+                if (c.demand != null && !c.demand.cells().equals(c.confirmed)) planned = null;
+            } else if (offered == null || offered.length != 0) {
+                // Timeout or malformed reply: the client may have installed a different base.
+                c.confirmedId = 0;
+                c.confirmed = List.of();
+                c.revision = 0;
+                c.hashes = new long[0];
+                c.dirty = true;
+            }
+            enqueue(c);
+        }
+    }
+
     private void schedule(Queue<Column> pending, int limit) {
         for (int i = 0; i < limit && active.size() < MAX_WORK && !pending.isEmpty(); i++) {
             Column c = pending.remove();
             var cells = c.demand.cells();
             var confirmed = c.confirmed;
             long acknowledged = c.revision;
+            long[] hashes = Arrays.copyOf(c.hashes, cells.size());
             if (!c.dirty && !c.demand.needsData(confirmed)) {
                 // Downgrades reuse the client's palette and light, without reading terrain again.
-                c.work = CompletableFuture.completedFuture(new Prepared(acknowledged, List.of()));
+                for (int y = 0; y < cells.size(); y++)
+                    if (!cells.get(y).equals(confirmed.get(y))) hashes[y] = 0;
+                c.work =
+                        CompletableFuture.completedFuture(
+                                new Prepared(acknowledged, List.of(), hashes));
             } else {
                 var source = backend.request(ChunkPos.unpack(c.key), c.needsGeneration);
                 if (source == null) {
@@ -200,7 +290,9 @@ final class LodStream {
                                                                 column.updates(
                                                                         cells,
                                                                         confirmed,
-                                                                        acknowledged)),
+                                                                        acknowledged,
+                                                                        hashes),
+                                                                hashes),
                                         CPU)
                                 .toCompletableFuture();
             }
@@ -216,6 +308,8 @@ final class LodStream {
     private void retry(Column c, long now) {
         c.reset();
         c.confirmed = List.of();
+        c.hashes = new long[0];
+        c.checked = List.of();
         c.confirmedId = 0;
         c.revision = 0;
         c.retryAt = now + Math.min(200L, 20L << Math.min(4, c.failures++));
@@ -247,16 +341,23 @@ final class LodStream {
             }
         }
         ready.sort(Comparator.comparingDouble(item -> item.column().priority()));
-        while (sent < MAX_BATCHES && bytes < MAX_BYTES && !ready.isEmpty()) {
+        while (sent < batchLimit && bytes < byteLimit && !ready.isEmpty()) {
             int before = sent;
-            for (var it = ready.iterator(); it.hasNext() && sent < MAX_BATCHES; ) {
+            for (var it = ready.iterator(); it.hasNext() && sent < batchLimit; ) {
                 var item = it.next();
                 Column c = item.column();
                 Prepared data = item.data();
                 c.source = null;
-                if (c.transfer == null)
+                if (c.transfer == null) {
+                    backend.remember(c.key, data.revision, c.sending, data.hashes);
+                    c.sendingHashes = data.hashes;
+                    if (data.sections.isEmpty() && c.sending.equals(c.confirmed)) {
+                        confirm(c, c.confirmedId, data.revision);
+                        it.remove();
+                        continue;
+                    }
                     c.transfer =
-                            new CrossDimensionLodTransfer(
+                            new LodTransfer(
                                     link.id().toString(),
                                     link.displayYOffset(),
                                     radius,
@@ -269,9 +370,10 @@ final class LodStream {
                                     link.sourceHeight().minY(),
                                     c.sending,
                                     data.sections.size());
+                }
                 var packet =
-                        CrossDimensionLodBatchPayload.pack(
-                                c.transfer, data.sections, c.cursor, MAX_BYTES - bytes);
+                        LodBatchPayload.pack(
+                                c.transfer, data.sections, c.cursor, byteLimit - bytes);
                 if (packet == null) continue;
                 outbound.accept(packet);
                 sent++;
@@ -287,27 +389,33 @@ final class LodStream {
         }
     }
 
-    void receive(CrossDimensionLodReceiptPayload receipt, long now) {
+    void receive(LodReceiptPayload receipt, long now) {
         if (receipt.streamEpoch() != epoch) return;
         Column c = columns.get(ChunkPos.pack(receipt.chunkX(), receipt.chunkZ()));
         if (c == null || c.transfer == null || !receipt.matches(c.transfer)) return;
-        if (receipt.status() == CrossDimensionLodReceiptPayload.RESYNC) {
+        if (receipt.status() == LodReceiptPayload.RESYNC) {
             active.remove(c);
             retry(c, now);
         } else if (c.deadline != 0) {
-            active.remove(c);
-            c.confirmed = c.sending;
-            c.confirmedId = receipt.transferId();
-            c.revision = receipt.targetRevision();
-            c.failures = 0;
-            c.reset();
-            enqueue(c);
+            confirm(c, receipt.transferId(), receipt.targetRevision());
         }
+    }
+
+    private void confirm(Column c, long id, long revision) {
+        active.remove(c);
+        c.confirmed = c.sending;
+        c.confirmedId = id;
+        c.revision = revision;
+        c.hashes = c.sendingHashes;
+        c.checked = List.of();
+        c.failures = 0;
+        c.reset();
+        enqueue(c);
     }
 
     void debug() {
         outbound.accept(
-                new CrossDimensionLodDebugPayload(
+                new LodDebugPayload(
                         link.id().toString(),
                         backend.loaded,
                         backend.saved,
@@ -316,7 +424,13 @@ final class LodStream {
                         backend.bytes,
                         backend.generating(),
                         backend.failures,
-                        queue.size() + generationQueue.size() + deferred.size(),
+                        queue.size()
+                                + generationQueue.size()
+                                + deferred.size()
+                                + probes.size()
+                                + checks.values().stream()
+                                        .mapToInt(check -> check.requests.size())
+                                        .sum(),
                         active.size(),
                         retries.size()));
     }

@@ -9,24 +9,21 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /** Client preference used to stop server-side streaming work for that player. */
-public record CrossDimensionLodControlPayload(boolean active) implements CustomPacketPayload {
-    public static final Type<CrossDimensionLodControlPayload> TYPE =
+public record LodControlPayload(boolean active) implements CustomPacketPayload {
+    public static final Type<LodControlPayload> TYPE =
             new Type<>(MementoInAbyss.asResource("cross_dimension_lod_control"));
-    public static final StreamCodec<RegistryFriendlyByteBuf, CrossDimensionLodControlPayload>
-            STREAM_CODEC =
-                    StreamCodec.ofMember(
-                            CrossDimensionLodControlPayload::encode,
-                            CrossDimensionLodControlPayload::decode);
+    public static final StreamCodec<RegistryFriendlyByteBuf, LodControlPayload> STREAM_CODEC =
+            StreamCodec.ofMember(LodControlPayload::encode, LodControlPayload::decode);
 
     private void encode(RegistryFriendlyByteBuf buffer) {
         buffer.writeBoolean(active);
     }
 
-    private static CrossDimensionLodControlPayload decode(RegistryFriendlyByteBuf buffer) {
-        return new CrossDimensionLodControlPayload(buffer.readBoolean());
+    private static LodControlPayload decode(RegistryFriendlyByteBuf buffer) {
+        return new LodControlPayload(buffer.readBoolean());
     }
 
-    public static void handle(CrossDimensionLodControlPayload payload, IPayloadContext context) {
+    public static void handle(LodControlPayload payload, IPayloadContext context) {
         context.enqueueWork(
                 () -> {
                     if (context.player() instanceof ServerPlayer player) {

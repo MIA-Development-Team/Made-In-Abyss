@@ -1,6 +1,6 @@
 package com.altnoir.mementoinabyss.impl.lod;
 
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload.Section;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
@@ -33,7 +33,8 @@ public final class LodColumn {
     }
 
     /** Transmit new, finer or invalidated sections. The client derives coarser levels locally. */
-    public List<Section> updates(List<Integer> cells, List<Integer> confirmed, long acknowledged) {
+    public List<Section> updates(
+            List<Integer> cells, List<Integer> confirmed, long acknowledged, long[] hashes) {
         if (cells.size() != sections.length
                 || !confirmed.isEmpty() && confirmed.size() != sections.length)
             throw new IllegalArgumentException("Invalid LOD section layout");
@@ -45,8 +46,13 @@ public final class LodColumn {
             boolean stale =
                     acknowledged != revision
                             && (acknowledged != previousRevision || changed.get(i));
-            if (old == 0 || cell < old || stale)
-                result.add(sections[i].level(cell).wire(i, revision));
+            if (old != cell) hashes[i] = 0;
+            if (old == 0 || cell < old || stale || acknowledged == 0) {
+                Section section = sections[i].level(cell).wire(i, revision);
+                long hash = section.contentHash();
+                if (hashes[i] != hash) result.add(section);
+                hashes[i] = hash;
+            }
         }
         return List.copyOf(result);
     }

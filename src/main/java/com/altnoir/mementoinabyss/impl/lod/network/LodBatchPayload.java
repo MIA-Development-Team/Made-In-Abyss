@@ -1,12 +1,14 @@
 package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.google.common.hash.Hashing;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.zip.CRC32;
 import lombok.Getter;
 import lombok.experimental.Accessors;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.VarInt;
 import net.minecraft.network.codec.StreamCodec;
@@ -18,22 +20,18 @@ import net.minecraft.util.ZeroBitStorage;
 import org.jspecify.annotations.Nullable;
 
 /** One bounded part of an atomic column transfer. The last part also carries the commit marker. */
-public record CrossDimensionLodBatchPayload(
-        CrossDimensionLodTransfer transfer, List<Section> sections, boolean commit)
+public record LodBatchPayload(LodTransfer transfer, List<Section> sections, boolean commit)
         implements CustomPacketPayload {
     public static final int MAX_ENCODED_BYTES = 32 * 1024;
     public static final int MAX_SECTIONS = 128;
-    public static final Type<CrossDimensionLodBatchPayload> TYPE =
+    public static final Type<LodBatchPayload> TYPE =
             new Type<>(
                     Identifier.fromNamespaceAndPath(
                             MementoInAbyss.ID, "cross_dimension_lod_batch"));
-    public static final StreamCodec<RegistryFriendlyByteBuf, CrossDimensionLodBatchPayload>
-            STREAM_CODEC =
-                    StreamCodec.ofMember(
-                            CrossDimensionLodBatchPayload::encode,
-                            CrossDimensionLodBatchPayload::decode);
+    public static final StreamCodec<RegistryFriendlyByteBuf, LodBatchPayload> STREAM_CODEC =
+            StreamCodec.ofMember(LodBatchPayload::encode, LodBatchPayload::decode);
 
-    public CrossDimensionLodBatchPayload {
+    public LodBatchPayload {
         if (sections.size() > MAX_SECTIONS
                 || sections.size() > transfer.updateCount()
                 || sections.isEmpty() && !commit) {
@@ -60,8 +58,8 @@ public record CrossDimensionLodBatchPayload(
     }
 
     /** Returns null when the remaining tick budget cannot fit the next section. Never exceeds either bound. */
-    public static @Nullable CrossDimensionLodBatchPayload pack(
-            CrossDimensionLodTransfer transfer, List<Section> updates, int offset, int byteBudget) {
+    public static @Nullable LodBatchPayload pack(
+            LodTransfer transfer, List<Section> updates, int offset, int byteBudget) {
         if (updates.size() != transfer.updateCount() || offset < 0 || offset > updates.size()) {
             throw new IllegalArgumentException("Invalid LOD batch cursor");
         }
@@ -77,8 +75,7 @@ public record CrossDimensionLodBatchPayload(
             end++;
         }
         if (end == offset && offset < updates.size()) return null;
-        return new CrossDimensionLodBatchPayload(
-                transfer, updates.subList(offset, end), end == updates.size());
+        return new LodBatchPayload(transfer, updates.subList(offset, end), end == updates.size());
     }
 
     /** Estimate the heap occupied by decoded sections in the receive queue. */
@@ -97,13 +94,13 @@ public record CrossDimensionLodBatchPayload(
         return encodedSize(transfer, sections);
     }
 
-    private static int encodedSize(CrossDimensionLodTransfer t, List<Section> sections) {
+    private static int encodedSize(LodTransfer t, List<Section> sections) {
         int bytes = headerSize(t) + VarInt.getByteSize(sections.size());
         for (Section section : sections) bytes += section.encodedSize();
         return bytes;
     }
 
-    private static int headerSize(CrossDimensionLodTransfer t) {
+    private static int headerSize(LodTransfer t) {
         return t.encodedSize() + 1 + 4; // commit and CRC
     }
 
@@ -123,24 +120,15 @@ public record CrossDimensionLodBatchPayload(
         transfer.encode(buffer);
         buffer.writeBoolean(commit);
         buffer.writeVarInt(sections.size());
-        for (Section section : sections) {
-            buffer.writeVarInt(section.sectionY);
-            buffer.writeLong(section.revision);
-            buffer.writeVarInt(section.biome);
-            buffer.writeVarInt(section.palette.length);
-            for (int state : section.palette) buffer.writeVarInt(state);
-            for (long word : section.indices.getRaw()) buffer.writeLong(word);
-            buffer.writeBoolean(section.light.length == 1);
-            buffer.writeBytes(section.light);
-        }
+        for (Section section : sections) section.write(buffer);
         buffer.writeInt(checksum(buffer, start, buffer.writerIndex()));
     }
 
-    private static CrossDimensionLodBatchPayload decode(RegistryFriendlyByteBuf buffer) {
+    private static LodBatchPayload decode(RegistryFriendlyByteBuf buffer) {
         if (buffer.readableBytes() > MAX_ENCODED_BYTES)
             throw new IllegalArgumentException("Oversized LOD batch");
         int start = buffer.readerIndex();
-        var transfer = CrossDimensionLodTransfer.decode(buffer);
+        var transfer = LodTransfer.decode(buffer);
         boolean commit = buffer.readBoolean();
         int count = buffer.readVarInt();
         if (count < 0
@@ -151,34 +139,12 @@ public record CrossDimensionLodBatchPayload(
         }
         List<Section> sections = new ArrayList<>(count);
         for (int n = 0; n < count; n++) {
-            int index = buffer.readVarInt();
-            long revision = buffer.readLong();
-            int biome = buffer.readVarInt();
-            int paletteSize = buffer.readVarInt();
-            if (index < 0 || index >= transfer.sectionCount() || transfer.cells().get(index) == 0)
-                throw new IllegalArgumentException("Invalid LOD section index");
-            int size = 16 / transfer.cells().get(index);
-            int volume = size * size * size;
-            if (paletteSize <= 0 || paletteSize > volume) {
-                throw new IllegalArgumentException("Invalid LOD section header");
-            }
-            int[] palette = new int[paletteSize];
-            for (int i = 0; i < paletteSize; i++) palette[i] = buffer.readVarInt();
-            int bits = Integer.SIZE - Integer.numberOfLeadingZeros(paletteSize - 1);
-            BitStorage indices =
-                    bits == 0 ? new ZeroBitStorage(volume) : new SimpleBitStorage(bits, volume);
-            long[] raw = indices.getRaw();
-            for (int i = 0; i < raw.length; i++) raw[i] = buffer.readLong();
-            int sizeBytes =
-                    buffer.readBoolean() ? 1 : lightSize(size, index, transfer.sectionCount());
-            byte[] light = new byte[sizeBytes];
-            buffer.readBytes(light);
-            sections.add(new Section(index, revision, biome, palette, indices, light));
+            sections.add(Section.read(buffer, transfer.cells()));
         }
         if (buffer.readableBytes() != Integer.BYTES
                 || checksum(buffer, start, buffer.readerIndex()) != buffer.readInt())
             throw new IllegalArgumentException("Invalid LOD batch length or checksum");
-        return new CrossDimensionLodBatchPayload(transfer, sections, commit);
+        return new LodBatchPayload(transfer, sections, commit);
     }
 
     /** Native YZX order (X fastest). Palette values are state IDs, with zero denoting air. */
@@ -241,6 +207,57 @@ public record CrossDimensionLodBatchPayload(
             this.indices = indices;
             this.light = light;
             this.encodedSize = bytes + indices.getRaw().length * Long.BYTES + 1 + light.length;
+        }
+
+        public void write(FriendlyByteBuf buffer) {
+            buffer.writeVarInt(sectionY);
+            buffer.writeLong(revision);
+            buffer.writeVarInt(biome);
+            buffer.writeVarInt(palette.length);
+            for (int state : palette) buffer.writeVarInt(state);
+            for (long word : indices.getRaw()) buffer.writeLong(word);
+            buffer.writeBoolean(light.length == 1);
+            buffer.writeBytes(light);
+        }
+
+        public static Section read(FriendlyByteBuf buffer, List<Integer> cells) {
+            int index = buffer.readVarInt();
+            long revision = buffer.readLong();
+            int biome = buffer.readVarInt();
+            int paletteSize = buffer.readVarInt();
+            if (index < 0 || index >= cells.size() || cells.get(index) == 0)
+                throw new IllegalArgumentException("Invalid LOD section index");
+            int size = 16 / cells.get(index);
+            int volume = size * size * size;
+            if (paletteSize <= 0 || paletteSize > volume) {
+                throw new IllegalArgumentException("Invalid LOD section header");
+            }
+            int[] palette = new int[paletteSize];
+            for (int i = 0; i < paletteSize; i++) palette[i] = buffer.readVarInt();
+            int bits = Integer.SIZE - Integer.numberOfLeadingZeros(paletteSize - 1);
+            BitStorage indices =
+                    bits == 0 ? new ZeroBitStorage(volume) : new SimpleBitStorage(bits, volume);
+            long[] raw = indices.getRaw();
+            for (int i = 0; i < raw.length; i++) raw[i] = buffer.readLong();
+            int sizeBytes = buffer.readBoolean() ? 1 : lightSize(size, index, cells.size());
+            byte[] light = new byte[sizeBytes];
+            buffer.readBytes(light);
+            return new Section(index, revision, biome, palette, indices, light);
+        }
+
+        /** Zero is reserved for a cache miss. Revisions are local to a server session. */
+        public long contentHash() {
+            var hash =
+                    Hashing.murmur3_128()
+                            .newHasher()
+                            .putInt(sectionY)
+                            .putInt(cellSize)
+                            .putInt(biome)
+                            .putInt(palette.length);
+            for (int state : palette) hash.putInt(state);
+            for (long word : indices.getRaw()) hash.putLong(word);
+            long value = hash.putBytes(light).hash().asLong();
+            return value == 0 ? 1 : value;
         }
 
         public boolean uniformLight() {

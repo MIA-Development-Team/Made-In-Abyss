@@ -88,26 +88,28 @@ Brick brickAt(ivec3 p) {
 }
 
 int voxelIndex(ivec3 p, int cell) {
-    int edge = min(8, 16 / cell);
-    ivec3 local = (p & (edge * cell - 1)) / cell;
+    // All LOD cells are powers of two. This index is shared by light and material.
+    int shift = findLSB(cell);
+    int edge = min(8, 16 >> shift);
+    ivec3 local = (p >> shift) & (edge - 1);
     return (local.y * edge + local.z) * edge + local.x;
 }
 
 int mixedStart(int tag) {
-    return (tag & 0x3fffffff) * 384;
+    return (tag & 0x007fffff) * 384;
 }
 
-uint materialAt(Brick brick, ivec3 p) {
+uint materialAt(Brick brick, int i) {
     if (brick.tag >= 0) return uint(brick.tag & 65535);
-    int i = voxelIndex(p, brick.cell);
     return (words[mixedStart(brick.tag) + (i >> 1)] >> ((i & 1) * 16)) & 65535u;
 }
 
-uint trace(Ray ray, float end, inout Cursor c) {
+uint trace(Ray ray, float end, inout Cursor c, out int cell) {
     // At most 447 aligned 8-block regions in a ray of length 2048.
     for (int i = 0; i < 512 && c.t < end; i++) {
         if (c.block.y < 0 || c.block.y >= Grid.z) break;
         Brick brick = brickAt(c.block);
+        cell = brick.cell;
         int span = brick.cell == 1 ? 8 : 16;
         ivec3 lo = c.block & -span;
         ivec3 hi = lo + span;
@@ -115,16 +117,24 @@ uint trace(Ray ray, float end, inout Cursor c) {
             uint material = uint(brick.tag & 65535);
             if (material != 0u) return material;
         }
-        // Mixed lighting in an otherwise empty brick does not require cell traversal.
-        if (brick.tag >= 0 || (brick.tag & 0x40000000) != 0) {
+        // The eight occupancy bits exclude light-only air, including in the coarser mip.
+        int mask = (brick.tag >> 23) & 255;
+        if (brick.tag >= 0 || mask == 0) {
             advance(ray, lo, hi, c);
             continue;
         }
+        int halfSpan = span >> 1;
         for (int j = 0; j < 24 && c.t < end; j++) {
-            uint material = materialAt(brick, c.block);
-            if (material != 0u) return material;
-            ivec3 base = c.block & -brick.cell;
-            advance(ray, base, base + brick.cell, c);
+            ivec3 upper = ivec3(notEqual(c.block & halfSpan, ivec3(0)));
+            int octant = (upper.y << 2) | (upper.z << 1) | upper.x;
+            int stepSize = halfSpan;
+            if ((mask & (1 << octant)) != 0) {
+                uint material = materialAt(brick, voxelIndex(c.block, cell));
+                if (material != 0u) return material;
+                stepSize = cell;
+            }
+            ivec3 base = c.block & -stepSize;
+            advance(ray, base, base + stepSize, c);
             if (any(lessThan(c.block, lo)) || any(greaterThanEqual(c.block, hi))) break;
         }
     }
@@ -145,14 +155,14 @@ vec4 sampleLayer(Layer layer, vec2 tile, float footprint) {
     return vec4(texel.rgb * unpackUnorm4x8(layer.tint).bgr, texel.a);
 }
 
-vec2 lightAt(ivec3 p, Brick brick) {
+vec2 lightAt(ivec3 p, Brick brick, int i) {
     int value;
     if (p.y < 0 || p.y >= Grid.z) {
-        ivec2 local = (p.xz & 15) / brick.cell;
-        int i = local.y * (16 / brick.cell) + local.x;
+        int shift = findLSB(brick.cell);
+        ivec2 local = (p.xz & 15) >> shift;
+        i = local.y * (16 >> shift) + local.x;
         value = tags[brick.plane + (i >> 2)] >> ((i & 3) * 8);
     } else if (brick.tag < 0) {
-        int i = voxelIndex(p, brick.cell);
         value = int(words[mixedStart(brick.tag) + 256 + (i >> 2)]) >> ((i & 3) * 8);
     } else {
         value = brick.tag >> 16;
@@ -160,26 +170,39 @@ vec2 lightAt(ivec3 p, Brick brick) {
     return vec2(value & 15, (value >> 4) & 15);
 }
 
-uint properties(ivec3 p, Brick brick) {
-    if (brick.cell == 0 || p.y < 0 || p.y >= Grid.z) return 0u;
-    uint id = materialAt(brick, p);
+uint properties(Brick brick, int i) {
+    uint id = materialAt(brick, i);
     return id == 0u || id == 65535u ? 0u : layers[id * 12u].light;
 }
 
-bool blocksLight(ivec3 p) {
-    return (properties(p, brickAt(p)) & 8192u) != 0u;
+// A face's probes usually share the center brick. Across a boundary the neighbor
+// may select a different mip, so resolve it using its own coordinates.
+Brick neighbor(ivec3 center, Brick brick, ivec3 p) {
+    int span = brick.cell == 1 ? 8 : 16;
+    if (all(equal((p ^ center) & -span, ivec3(0)))) return brick;
+    return brickAt(p);
+}
+
+bool blocksLight(ivec3 center, Brick brick, ivec3 p) {
+    if (p.y < 0 || p.y >= Grid.z) return false;
+    Brick other = neighbor(center, brick, p);
+    return other.cell != 0 && (properties(other, voxelIndex(p, other.cell)) & 8192u) != 0u;
 }
 
 // Block light, sky light and BlockState.getShadeBrightness at the sampled position.
-vec3 probe(ivec3 p) {
-    Brick brick = brickAt(p);
+vec3 probe(ivec3 p, Brick brick) {
     if (brick.cell == 0) return vec3(0.0, 0.0, 1.0);
-    vec2 light = lightAt(p, brick);
-    uint state = properties(p, brick);
+    int i = voxelIndex(p, brick.cell);
+    vec2 light = lightAt(p, brick, i);
+    uint state = p.y < 0 || p.y >= Grid.z ? 0u : properties(brick, i);
     if (state == 0u) return vec3(light, 1.0);
     light.x = max(light.x, float((state >> 8u) & 15u));
     if ((state & 32768u) != 0u) light = vec2(15.0);
     return vec3(light, float((state >> 16u) & 255u) / 255.0);
+}
+
+vec3 neighborLight(ivec3 center, Brick brick, ivec3 p) {
+    return probe(p, neighbor(center, brick, p));
 }
 
 vec3 vertexLight(vec3 value, uint flags) {
@@ -189,46 +212,62 @@ vec3 vertexLight(vec3 value, uint flags) {
 }
 
 // LightCoordsUtil.smoothBlend substitutes a zero channel independently before averaging.
-vec3 corner(vec3 center, vec3 a, vec3 b, vec3 diagonal, uint flags) {
+vec3 corner(vec3 center, vec3 a, vec3 b, vec3 diagonal) {
     if (max(center.x, center.y) > 2.0) {
         a.xy = mix(a.xy, center.xy, equal(a.xy, vec2(0.0)));
         b.xy = mix(b.xy, center.xy, equal(b.xy, vec2(0.0)));
         diagonal.xy = mix(diagonal.xy, center.xy, equal(diagonal.xy, vec2(0.0)));
     }
-    return vertexLight((center + a + b + diagonal) * 0.25, flags);
+    return (center + a + b + diagonal) * 0.25;
 }
 
-vec3 faceLight(Cursor c, int face, vec3 hit, uint flags) {
-    int cell = brickAt(c.block).cell;
+struct FaceSamples {
+    vec3 center, bl, br, tl, tr;
+    vec2 uv;
+};
+
+FaceSamples sampleFace(Cursor c, int cell, int face, vec3 hit, uint flags) {
+    FaceSamples samples;
     ivec3 normal = ivec3(0);
     normal[c.axis] = (face & 1) == 0 ? -1 : 1;
     ivec3 origin = c.block & -cell;
     ivec3 p = origin + cell / 2;
     p[c.axis] = origin[c.axis] + (normal[c.axis] > 0 ? cell : -1);
-    vec3 center = probe(p);
+    Brick brick = brickAt(p);
+    vec3 center = probe(p, brick);
+    samples.center = center;
+    if (Settings.z == 0.0 || (flags & 4096u) == 0u) return samples;
+
+    ivec3 u = c.axis == 0 ? ivec3(0,0,cell) : ivec3(cell,0,0);
+    ivec3 v = c.axis == 1 ? ivec3(0,0,cell) : ivec3(0,cell,0);
+    vec3 left = neighborLight(p, brick, p - u), right = neighborLight(p, brick, p + u);
+    vec3 bottom = neighborLight(p, brick, p - v), top = neighborLight(p, brick, p + v);
+    ivec3 far = p + normal * cell;
+    bool l = blocksLight(p, brick, far - u), r = blocksLight(p, brick, far + u);
+    bool b = blocksLight(p, brick, far - v), t = blocksLight(p, brick, far + v);
+    // BlockModelLighter uses AdjacencyInfo.corners[0] when both edges block a diagonal.
+    vec3 first = face == 0 || face == 4 ? top : face == 1 ? bottom : face == 3 ? right : left;
+    samples.bl = corner(center, left, bottom, l && b ? first : neighborLight(p, brick, p - u - v));
+    samples.br = corner(center, right, bottom, r && b ? first : neighborLight(p, brick, p + u - v));
+    samples.tl = corner(center, left, top, l && t ? first : neighborLight(p, brick, p - u + v));
+    samples.tr = corner(center, right, top, r && t ? first : neighborLight(p, brick, p + u + v));
+    vec3 local = clamp((hit - vec3(origin)) / float(cell), 0.0, 1.0);
+    samples.uv = c.axis == 0 ? local.zy : c.axis == 1 ? local.xz : local.xy;
+    return samples;
+}
+
+vec3 faceLight(FaceSamples samples, uint flags) {
     if (Settings.z == 0.0 || (flags & 4096u) == 0u) {
+        vec3 center = samples.center;
         center.x = max(center.x, float((flags >> 8u) & 15u));
         if ((flags & 32768u) != 0u) center.xy = vec2(15.0);
         return vertexLight(vec3(center.xy, 1.0), flags);
     }
 
-    ivec3 u = c.axis == 0 ? ivec3(0,0,cell) : ivec3(cell,0,0);
-    ivec3 v = c.axis == 1 ? ivec3(0,0,cell) : ivec3(0,cell,0);
-    vec3 left = probe(p - u), right = probe(p + u);
-    vec3 bottom = probe(p - v), top = probe(p + v);
-    ivec3 far = p + normal * cell;
-    bool l = blocksLight(far - u), r = blocksLight(far + u);
-    bool b = blocksLight(far - v), t = blocksLight(far + v);
-    // BlockModelLighter uses AdjacencyInfo.corners[0] when both edges block a diagonal.
-    vec3 first = face == 0 || face == 4 ? top : face == 1 ? bottom : face == 3 ? right : left;
-    vec3 bl = corner(center, left, bottom, l && b ? first : probe(p - u - v), flags);
-    vec3 br = corner(center, right, bottom, r && b ? first : probe(p + u - v), flags);
-    vec3 tl = corner(center, left, top, l && t ? first : probe(p - u + v), flags);
-    vec3 tr = corner(center, right, top, r && t ? first : probe(p + u + v), flags);
-
     // The terrain pass samples the lightmap at vertices, then rasterizes triangles 012 and 230.
-    vec3 local = clamp((hit - vec3(origin)) / float(cell), 0.0, 1.0);
-    vec2 uv = c.axis == 0 ? local.zy : c.axis == 1 ? local.xz : local.xy;
+    vec3 bl = vertexLight(samples.bl, flags), br = vertexLight(samples.br, flags);
+    vec3 tl = vertexLight(samples.tl, flags), tr = vertexLight(samples.tr, flags);
+    vec2 uv = samples.uv;
     float w = (flags & 16384u) == 0u ? min(uv.x, uv.y) : max(uv.x + uv.y - 1.0, 0.0);
     return bl + (br - bl) * uv.x + (tl - bl) * uv.y + (bl + tr - br - tl) * w;
 }
@@ -263,7 +302,8 @@ void main() {
     block.y = clamp(block.y, 0, Grid.z - 1);
     Cursor c = Cursor(block, enter, 1);
     Ray ray = Ray(dir, 1.0 / mix(dir, vec3(1.0), equal(dir, vec3(0.0))), ivec3(sign(dir)));
-    uint id = trace(ray, end, c);
+    int cell;
+    uint id = trace(ray, end, c, cell);
     if (id == 0u) discard;
 
     vec4 hitClip = originClip + dirClip * c.t;
@@ -278,14 +318,15 @@ void main() {
     vec2 uv = fract(c.axis == 0 ? hit.zy : c.axis == 1 ? hit.xz : hit.xy);
     uint index = (id == 65535u ? 0u : id) * 12u + uint(face * 2);
     Layer base = layers[index];
+    Layer overlay = layers[index + 1u];
+    FaceSamples samples = sampleFace(c, cell, face, hit, base.light | overlay.light);
     vec3 color = vec3(0.5);
-    vec3 light = faceLight(c, face, hit, base.light);
+    vec3 light = faceLight(samples, base.light);
     if (base.light != 0u) {
         color = sampleLayer(base, uv, footprint).rgb * light * (float(base.light & 255u) / 255.0);
-        Layer overlay = layers[index + 1u];
         if (overlay.light != 0u) {
             vec4 cover = sampleLayer(overlay, uv, footprint);
-            if (overlay.light != base.light) light = faceLight(c, face, hit, overlay.light);
+            if (overlay.light != base.light) light = faceLight(samples, overlay.light);
             color = mix(color, cover.rgb * light * (float(overlay.light & 255u) / 255.0), cover.a);
         }
     } else color *= light;

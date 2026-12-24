@@ -3,6 +3,7 @@ package com.altnoir.mementoinabyss.impl.lod.network;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.VarInt;
 import net.minecraft.world.level.ChunkPos;
@@ -10,7 +11,7 @@ import net.minecraft.world.level.ChunkPos;
 /** Section cell widths in Y order. Zero means outside the requested footprint.
  * A camera move can change the layout without changing the source revision, so deltas
  * identify the last committed transfer, not just its terrain revision. */
-public record CrossDimensionLodTransfer(
+public record LodTransfer(
         String linkId,
         int displayYOffset,
         int radius,
@@ -23,7 +24,7 @@ public record CrossDimensionLodTransfer(
         int minY,
         List<Integer> cells,
         int updateCount) {
-    public CrossDimensionLodTransfer {
+    public LodTransfer {
         cells = List.copyOf(cells);
         if (linkId.isBlank()
                 || linkId.length() > 256
@@ -78,8 +79,8 @@ public record CrossDimensionLodTransfer(
         buffer.writeVarInt(updateCount);
     }
 
-    static CrossDimensionLodTransfer decode(RegistryFriendlyByteBuf buffer) {
-        return new CrossDimensionLodTransfer(
+    static LodTransfer decode(RegistryFriendlyByteBuf buffer) {
+        return new LodTransfer(
                 buffer.readUtf(256),
                 buffer.readInt(),
                 buffer.readVarInt(),
@@ -94,12 +95,17 @@ public record CrossDimensionLodTransfer(
                 buffer.readVarInt());
     }
 
-    private static List<Integer> readCells(RegistryFriendlyByteBuf buffer) {
+    public static List<Integer> readCells(FriendlyByteBuf buffer) {
         int count = buffer.readVarInt();
         if (count < 1 || count > 1024)
             throw new IllegalArgumentException("Invalid LOD section count");
         List<Integer> cells = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) cells.add((int) buffer.readUnsignedByte());
+        for (int i = 0; i < count; i++) {
+            int cell = buffer.readUnsignedByte();
+            if (cell > 16 || Integer.bitCount(cell) > 1)
+                throw new IllegalArgumentException("Invalid LOD cell");
+            cells.add(cell);
+        }
         return cells;
     }
 

@@ -10,7 +10,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /** Feedback is only valid for an exact server-issued transfer; it cannot request arbitrary chunks. */
-public record CrossDimensionLodReceiptPayload(
+public record LodReceiptPayload(
         String linkId,
         long streamEpoch,
         long transferId,
@@ -21,17 +21,14 @@ public record CrossDimensionLodReceiptPayload(
         implements CustomPacketPayload {
     public static final int APPLIED = 0;
     public static final int RESYNC = 1;
-    public static final Type<CrossDimensionLodReceiptPayload> TYPE =
+    public static final Type<LodReceiptPayload> TYPE =
             new Type<>(
                     Identifier.fromNamespaceAndPath(
                             MementoInAbyss.ID, "cross_dimension_lod_receipt"));
-    public static final StreamCodec<RegistryFriendlyByteBuf, CrossDimensionLodReceiptPayload>
-            STREAM_CODEC =
-                    StreamCodec.ofMember(
-                            CrossDimensionLodReceiptPayload::encode,
-                            CrossDimensionLodReceiptPayload::decode);
+    public static final StreamCodec<RegistryFriendlyByteBuf, LodReceiptPayload> STREAM_CODEC =
+            StreamCodec.ofMember(LodReceiptPayload::encode, LodReceiptPayload::decode);
 
-    public CrossDimensionLodReceiptPayload {
+    public LodReceiptPayload {
         if (linkId.isBlank()
                 || linkId.length() > 256
                 || streamEpoch <= 0
@@ -43,8 +40,8 @@ public record CrossDimensionLodReceiptPayload(
         }
     }
 
-    public static CrossDimensionLodReceiptPayload of(CrossDimensionLodTransfer t, int status) {
-        return new CrossDimensionLodReceiptPayload(
+    public static LodReceiptPayload of(LodTransfer t, int status) {
+        return new LodReceiptPayload(
                 t.linkId(),
                 t.streamEpoch(),
                 t.transferId(),
@@ -54,7 +51,7 @@ public record CrossDimensionLodReceiptPayload(
                 status);
     }
 
-    public boolean matches(CrossDimensionLodTransfer t) {
+    public boolean matches(LodTransfer t) {
         return linkId.equals(t.linkId())
                 && streamEpoch == t.streamEpoch()
                 && transferId == t.transferId()
@@ -73,8 +70,8 @@ public record CrossDimensionLodReceiptPayload(
         buffer.writeVarInt(status);
     }
 
-    private static CrossDimensionLodReceiptPayload decode(RegistryFriendlyByteBuf buffer) {
-        return new CrossDimensionLodReceiptPayload(
+    private static LodReceiptPayload decode(RegistryFriendlyByteBuf buffer) {
+        return new LodReceiptPayload(
                 buffer.readUtf(256),
                 buffer.readLong(),
                 buffer.readLong(),
@@ -84,7 +81,7 @@ public record CrossDimensionLodReceiptPayload(
                 buffer.readVarInt());
     }
 
-    public static void handle(CrossDimensionLodReceiptPayload payload, IPayloadContext context) {
+    public static void handle(LodReceiptPayload payload, IPayloadContext context) {
         context.enqueueWork(
                 () -> {
                     if (context.player() instanceof ServerPlayer player)

@@ -38,6 +38,7 @@ sourceSets.main {
 }
 
 repositories {
+	mavenCentral { content { includeGroup 'org.xerial' } }
 	maven { url = "https://maven.createmod.net" } // Flywheel
 	maven { url = "https://maven.ringlo.im/releases" } // AbyssLib, Recall
 	maven { url = "https://api.modrinth.com/maven" } // Jade
@@ -143,6 +144,7 @@ configurations {
 }
 
 dependencies {
+	implementation jarJar("org.xerial:sqlite-jdbc:3.50.3.0")
 	implementation jarJar("com.github.mcmodderanchor:SimpleBedrockModel-${minecraft_version}-NeoForge:${sbm_version}")
 	implementation "com.altnoir:abysslib-${minecraft_version}:${abysslib_version}"
 	implementation "im.ringlo.recall:Recall-${minecraft_version}-NeoForge:${recall_version}"

@@ -3,12 +3,15 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
-import com.altnoir.mementoinabyss.impl.lod.client.CrossDimensionLodRenderer.DebugStats;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodReceiptPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodTransfer;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodViewPayload;
+import com.altnoir.mementoinabyss.impl.lod.client.LodRenderer.DebugStats;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
+import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodReceiptPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodTransfer;
+import com.altnoir.mementoinabyss.impl.lod.network.LodViewPayload;
 import java.util.ArrayList;
+import java.util.List;
 import lombok.AccessLevel;
 import lombok.Getter;
 import net.minecraft.client.Minecraft;
@@ -21,7 +24,7 @@ import org.joml.Vector4f;
 import org.jspecify.annotations.Nullable;
 
 /** One independent stream per vertical link. Only the ingress mailbox is touched off-thread. */
-final class CrossDimensionLodRenderContext {
+final class LodRenderContext {
     private static final int RECEIVE_ITEMS_PER_FRAME = 32;
     private static final long PAYLOAD_DRAIN_BUDGET_NANOS = 1_000_000L;
     private static final int MAX_PENDING_PAYLOADS = 256;
@@ -30,16 +33,16 @@ final class CrossDimensionLodRenderContext {
     private @Nullable LodLink activeRenderLink;
     private Object materialModelSet;
     private LodBrickMap bricks;
+    private @Nullable LodCache cache;
     private LodMaterials materials = new LodMaterials();
     private LodRaycaster raycaster;
     private int serverViewRadius;
     private long receiveNanos, submitNanos, frame;
     private boolean failed;
 
-    private final CrossDimensionLodIngress INGRESS =
-            new CrossDimensionLodIngress(
-                    MAX_PENDING_PAYLOADS, MAX_PENDING_PAYLOAD_BYTES, 16 * 1024 * 1024);
-    private final CrossDimensionLodSectionStore SECTION_STORE = new CrossDimensionLodSectionStore();
+    private final LodIngress INGRESS =
+            new LodIngress(MAX_PENDING_PAYLOADS, MAX_PENDING_PAYLOAD_BYTES, 16 * 1024 * 1024);
+    private final LodSectionStore SECTION_STORE = new LodSectionStore();
     private long lastReceiveNanos, lastExpiryTick = -1;
     private long clientTick;
 
@@ -65,8 +68,24 @@ final class CrossDimensionLodRenderContext {
                 submitNanos);
     }
 
-    public void accept(CrossDimensionLodBatchPayload payload) {
-        INGRESS.offer(payload);
+    public void accept(LodBatchPayload payload, boolean local) {
+        INGRESS.offer(payload, local);
+    }
+
+    void probe(LodCachePayload batch) {
+        var client = Minecraft.getInstance();
+        var link = synchronizeLink(client);
+        if (link == null || !INGRESS.begin(batch.epoch())) return;
+        if (INGRESS.takeReset()) resetStreamData();
+        if (cache == null) cache = new LodCache(link, batch.world(), client);
+        cache.request(batch);
+    }
+
+    boolean seed(LodTransfer transfer, List<Section> sections) {
+        if (!SECTION_STORE.seed(transfer, sections)) return false;
+        serverViewRadius = transfer.radius();
+        publish(transfer, sections);
+        return true;
     }
 
     private void drainPayloads(LodLink activeLink) {
@@ -80,7 +99,8 @@ final class CrossDimensionLodRenderContext {
                 ClientPacketDistributor.sendToServer(rejected);
         }
         for (int i = 0; i < RECEIVE_ITEMS_PER_FRAME; i++) {
-            if (!applyNextNetwork(activeLink)
+            boolean local = cache != null && cache.publish(this);
+            if ((!applyNextNetwork(activeLink) && !local)
                     || System.nanoTime() - started >= PAYLOAD_DRAIN_BUDGET_NANOS) break;
         }
         if (lastExpiryTick != clientTick) {
@@ -102,13 +122,14 @@ final class CrossDimensionLodRenderContext {
         if (t.minY() != height.minY()
                 || t.sectionCount() * 16 != height.height()
                 || t.displayYOffset() != link.displayYOffset()) {
-            ClientPacketDistributor.sendToServer(
-                    CrossDimensionLodReceiptPayload.of(t, CrossDimensionLodReceiptPayload.RESYNC));
+            ClientPacketDistributor.sendToServer(LodReceiptPayload.of(t, LodReceiptPayload.RESYNC));
             return true;
         }
         serverViewRadius = t.radius();
         var result = SECTION_STORE.accept(payload, clientTick);
-        publish(t, result);
+        publish(t, result.changed());
+        if (cache != null && t.updateCount() > 0 && !result.changed().isEmpty())
+            cache.store(t.chunkKey(), result.changed());
         if (result.receipt() != null) ClientPacketDistributor.sendToServer(result.receipt());
         return true;
     }
@@ -131,11 +152,10 @@ final class CrossDimensionLodRenderContext {
         }
     }
 
-    private void publish(CrossDimensionLodTransfer t, CrossDimensionLodSectionStore.Result result) {
-        if (result.changed().isEmpty()) return;
+    private void publish(LodTransfer t, List<Section> changes) {
+        if (changes.isEmpty()) return;
         if (bricks == null) bricks = new LodBrickMap(t.sectionCount() * 16);
         // A teleport can reuse a directory slot before the corresponding CPU baseline expires.
-        var changes = result.changed();
         if (!t.replacement() && !bricks.contains(t.chunkX(), t.chunkZ()))
             changes = SECTION_STORE.snapshot(t);
         bricks.apply(t.chunkX(), t.chunkZ(), t.replacement(), changes, materials::id);
@@ -181,6 +201,8 @@ final class CrossDimensionLodRenderContext {
     }
 
     private void resetStreamData() {
+        if (cache != null) cache.close();
+        cache = null;
         SECTION_STORE.clear();
         if (raycaster != null) raycaster.close();
         raycaster = null;
@@ -278,9 +300,9 @@ final class CrossDimensionLodRenderContext {
         if (radius != reportedViewRadius
                 || cameraView.materiallyDifferent(reportedView)
                 || clientTick - lastViewTick >= 20) {
-            CrossDimensionLodRenderer.reportEnabled(true);
+            LodRenderer.reportEnabled(true);
             ClientPacketDistributor.sendToServer(
-                    new CrossDimensionLodViewPayload(linkId, ++viewSequence, radius, cameraView));
+                    new LodViewPayload(linkId, ++viewSequence, radius, cameraView));
             reportedViewRadius = radius;
             reportedView = cameraView;
             lastViewTick = clientTick;
@@ -291,7 +313,7 @@ final class CrossDimensionLodRenderContext {
         return MementoInAbyss.CONFIGS.graphsSection.crossDimensionLodEnabled.get();
     }
 
-    CrossDimensionLodRenderContext(String linkId) {
+    LodRenderContext(String linkId) {
         this.linkId = linkId;
     }
 

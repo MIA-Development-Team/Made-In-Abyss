@@ -3,8 +3,9 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodControlPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodControlPayload;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
@@ -13,15 +14,13 @@ import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 import org.jspecify.annotations.Nullable;
 
 /** Routes independent source streams to per-link render contexts. */
-public final class CrossDimensionLodRenderer {
-    private static final Map<String, CrossDimensionLodRenderContext> CONTEXTS =
-            new ConcurrentHashMap<>();
-    private static final CrossDimensionLodRenderContext EMPTY =
-            new CrossDimensionLodRenderContext("");
+public final class LodRenderer {
+    private static final Map<String, LodRenderContext> CONTEXTS = new ConcurrentHashMap<>();
+    private static final LodRenderContext EMPTY = new LodRenderContext("");
     private static Boolean reportedServerEnabled;
 
-    private static CrossDimensionLodRenderContext context(String linkId) {
-        return CONTEXTS.computeIfAbsent(linkId, CrossDimensionLodRenderContext::new);
+    private static LodRenderContext context(String linkId) {
+        return CONTEXTS.computeIfAbsent(linkId, LodRenderContext::new);
     }
 
     private static void ensureContexts() {
@@ -29,7 +28,7 @@ public final class CrossDimensionLodRenderer {
         if (level != null) for (var link : LodLink.forTargets(level)) context(link.id().toString());
     }
 
-    private static CrossDimensionLodRenderContext primary() {
+    private static LodRenderContext primary() {
         var level = Minecraft.getInstance().level;
         if (level == null) return EMPTY;
         return LodLink.forTarget(level).map(link -> context(link.id().toString())).orElse(EMPTY);
@@ -44,8 +43,13 @@ public final class CrossDimensionLodRenderer {
     }
 
     /** Network callback: route without touching Minecraft or GPU state. */
-    public static void accept(CrossDimensionLodBatchPayload payload) {
-        context(payload.transfer().linkId()).accept(payload);
+    public static void accept(LodBatchPayload payload, boolean local) {
+        context(payload.transfer().linkId()).accept(payload, local);
+    }
+
+    public static void probe(LodCachePayload batch) {
+        var context = CONTEXTS.get(batch.linkId());
+        if (context != null) context.probe(batch);
     }
 
     public static void clientTick() {
@@ -65,7 +69,7 @@ public final class CrossDimensionLodRenderer {
 
     static void reportEnabled(boolean enabled) {
         if (reportedServerEnabled == null || reportedServerEnabled != enabled) {
-            ClientPacketDistributor.sendToServer(new CrossDimensionLodControlPayload(enabled));
+            ClientPacketDistributor.sendToServer(new LodControlPayload(enabled));
             reportedServerEnabled = enabled;
         }
     }
@@ -97,5 +101,5 @@ public final class CrossDimensionLodRenderer {
             long receiveNanos,
             long submitNanos) {}
 
-    private CrossDimensionLodRenderer() {}
+    private LodRenderer() {}
 }

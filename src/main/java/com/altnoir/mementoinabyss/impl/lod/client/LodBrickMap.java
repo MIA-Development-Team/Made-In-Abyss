@@ -1,7 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.impl.lod.LodSection;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload.Section;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import java.util.List;
 import java.util.function.IntBinaryOperator;
 import lombok.AccessLevel;
@@ -14,8 +14,9 @@ final class LodBrickMap {
     // Keep in sync with cross_dimension_lod.fsh. Cell size, eight fine tags, one parent tag.
     static final int SECTION_WORDS = 10;
     static final int BRICK_WORDS = 256 + 128; // 512 ushort materials, then 512 light bytes.
-    private static final int AIR_ONLY = 1 << 30;
-    private static final int SLOT_MASK = AIR_ONLY - 1;
+    // Mixed tags: sign bit, eight occupied octants (YZX), 23-bit pool slot.
+    private static final int OCCUPANCY_SHIFT = 23;
+    private static final int SLOT_MASK = (1 << OCCUPANCY_SHIFT) - 1;
     // Each dimension boundary has a 16² fine plane and an 8² parent plane, packed as bytes.
     private static final int PLANE_WORDS = 64 + 16;
     final LodBuffer columns = new LodBuffer(4, DIRECTORY_SIDE * DIRECTORY_SIDE);
@@ -104,14 +105,16 @@ final class LodBrickMap {
         int edge = Math.min(width, 8);
         int slot = -1;
         int[] data = null;
-        int i = 0, occupied = 0;
+        int half = edge >> 1;
+        int i = 0, mask = 0;
         for (int y = 0; y < edge; y++)
             for (int z = 0; z < edge; z++) {
                 int row = origin + width * (z + y * width);
+                int octant = (y >= half ? 4 : 0) | (z >= half ? 2 : 0);
                 for (int x = 0; x < edge; x++, i++) {
                     int material = ids[section.index(row + x)];
                     int light = section.light(row + x);
-                    occupied |= material;
+                    if (material != 0) mask |= 1 << (octant + (x >= half ? 1 : 0));
                     if (data == null) {
                         if ((material | light << 16) == first) continue;
                         slot = mixed.allocate();
@@ -121,7 +124,7 @@ final class LodBrickMap {
                     put(data, i, material, light);
                 }
             }
-        return slot < 0 ? first : Integer.MIN_VALUE | (occupied == 0 ? AIR_ONLY : 0) | slot;
+        return slot < 0 ? first : Integer.MIN_VALUE | (mask << OCCUPANCY_SHIFT) | slot;
     }
 
     private static void put(int[] data, int i, int material, int light) {

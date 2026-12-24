@@ -3,8 +3,9 @@ package com.altnoir.mementoinabyss.impl.lod.server;
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodReceiptPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodViewPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodReceiptPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodViewPayload;
 import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
@@ -41,6 +42,7 @@ public final class LodServer {
                         new LodStream(
                                 link,
                                 backend,
+                                player.connection.getConnection().isMemoryConnection(),
                                 packet -> PacketDistributor.sendToPlayer(player, packet)));
             }
         }
@@ -135,7 +137,7 @@ public final class LodServer {
                 if (stream.backend == backend) stream.invalidate(key);
     }
 
-    public static void receiveView(ServerPlayer player, CrossDimensionLodViewPayload payload) {
+    public static void receiveView(ServerPlayer player, LodViewPayload payload) {
         if (!MementoInAbyss.CONFIGS.graphsSection.crossDimensionLodEnabled.get() || !active(player))
             return;
         // The first camera update can arrive before the first server tick in this dimension.
@@ -149,8 +151,14 @@ public final class LodServer {
         if (stream != null) stream.view(payload, tick, player.getCamera().position());
     }
 
-    public static void receiveLodReceipt(
-            ServerPlayer player, CrossDimensionLodReceiptPayload receipt) {
+    public static void receiveCache(ServerPlayer player, LodCachePayload.Reply reply) {
+        var viewer = viewers.get(player.getUUID());
+        if (viewer == null || viewer.player != player || viewer.level != player.level()) return;
+        var stream = viewer.streams.get(reply.linkId());
+        if (stream != null) stream.receive(reply);
+    }
+
+    public static void receiveLodReceipt(ServerPlayer player, LodReceiptPayload receipt) {
         var viewer = viewers.get(player.getUUID());
         if (viewer == null || viewer.player != player || viewer.level != player.level()) return;
         var stream = viewer.streams.get(receipt.linkId());

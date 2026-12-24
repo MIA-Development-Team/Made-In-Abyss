@@ -3,7 +3,7 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodDebugPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodDebugPayload;
 import java.util.Locale;
 import net.minecraft.client.gui.components.debug.DebugScreenDisplayer;
 import net.minecraft.client.gui.components.debug.DebugScreenEntry;
@@ -12,12 +12,12 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import org.jetbrains.annotations.Nullable;
 
 /** Compact F3 diagnostics that identify generation, streaming, and rendering stalls independently. */
-public final class CrossDimensionLodDebugEntry implements DebugScreenEntry {
-    public static final CrossDimensionLodDebugEntry INSTANCE = new CrossDimensionLodDebugEntry();
-    private static volatile CrossDimensionLodDebugPayload serverState;
+public final class LodDebugEntry implements DebugScreenEntry {
+    public static final LodDebugEntry INSTANCE = new LodDebugEntry();
+    private static volatile LodDebugPayload serverState;
     private static volatile long receivedAtNanos;
 
-    public static void accept(CrossDimensionLodDebugPayload payload) {
+    public static void accept(LodDebugPayload payload) {
         serverState = payload;
         receivedAtNanos = System.nanoTime();
     }
@@ -41,7 +41,7 @@ public final class CrossDimensionLodDebugEntry implements DebugScreenEntry {
             return;
         }
 
-        var client = CrossDimensionLodRenderer.debugStats();
+        var client = LodRenderer.debugStats();
         displayer.addLine(
                 String.format(
                         Locale.ROOT,
@@ -67,7 +67,7 @@ public final class CrossDimensionLodDebugEntry implements DebugScreenEntry {
                         client.pendingPayloadBytes() / 1024,
                         client.pendingArrayBytes() / 1024,
                         client.pendingMaterials()));
-        var view = CrossDimensionLodRenderer.cameraView();
+        var view = LodRenderer.cameraView();
         if (view != null)
             displayer.addLine(
                     String.format(
@@ -84,7 +84,7 @@ public final class CrossDimensionLodDebugEntry implements DebugScreenEntry {
                         millis(client.receiveNanos()),
                         millis(client.submitNanos())));
 
-        CrossDimensionLodDebugPayload state = serverState;
+        LodDebugPayload state = serverState;
         if (state == null || !state.linkId().equals(link.id().toString())) {
             displayer.addLine("Server: waiting for debug state");
             return;
@@ -121,5 +121,5 @@ public final class CrossDimensionLodDebugEntry implements DebugScreenEntry {
         return nanos / 1_000_000.0;
     }
 
-    private CrossDimensionLodDebugEntry() {}
+    private LodDebugEntry() {}
 }

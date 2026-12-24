@@ -21,11 +21,12 @@ import com.altnoir.mementoinabyss.content.whistle.client.WhistleComboHandler;
 import com.altnoir.mementoinabyss.content.whistle.client.WhistleComboOverlay;
 import com.altnoir.mementoinabyss.content.whistle.client.WhistleKeyMappings;
 import com.altnoir.mementoinabyss.content.whistle.client.WhistleWorkbenchScreen;
-import com.altnoir.mementoinabyss.impl.lod.client.CrossDimensionLodDebugEntry;
-import com.altnoir.mementoinabyss.impl.lod.client.CrossDimensionLodRenderer;
+import com.altnoir.mementoinabyss.impl.lod.client.LodDebugEntry;
 import com.altnoir.mementoinabyss.impl.lod.client.LodRaycaster;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodDebugPayload;
+import com.altnoir.mementoinabyss.impl.lod.client.LodRenderer;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodDebugPayload;
 import com.altnoir.mementoinabyss.impl.rope.minecraft.RopeClimbing;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaDimensions;
 import com.altnoir.mementoinabyss.init.MiaBlocks;
@@ -115,8 +116,8 @@ public final class ClientEvent {
     }
 
     @SubscribeEvent
-    public static void renderCrossDimensionLod(RenderLevelStageEvent.AfterOpaqueBlocks event) {
-        CrossDimensionLodRenderer.render(event);
+    public static void renderLod(RenderLevelStageEvent.AfterOpaqueBlocks event) {
+        LodRenderer.render(event);
     }
 
     @SubscribeEvent
@@ -154,11 +155,13 @@ public final class ClientEvent {
     @SubscribeEvent
     public static void registerPayloadHandlers(RegisterClientPayloadHandlersEvent event) {
         event.register(
-                CrossDimensionLodBatchPayload.TYPE,
-                (payload, context) -> CrossDimensionLodRenderer.accept(payload));
+                LodCachePayload.TYPE,
+                (payload, context) -> context.enqueueWork(() -> LodRenderer.probe(payload)));
         event.register(
-                CrossDimensionLodDebugPayload.TYPE,
-                (payload, context) -> CrossDimensionLodDebugEntry.accept(payload));
+                LodBatchPayload.TYPE,
+                (payload, context) ->
+                        LodRenderer.accept(payload, context.connection().isMemoryConnection()));
+        event.register(LodDebugPayload.TYPE, (payload, context) -> LodDebugEntry.accept(payload));
         event.register(
                 CompassTargetPayload.TYPE,
                 (payload, context) -> StarCompassOverlay.accept(payload.target()));
@@ -177,7 +180,7 @@ public final class ClientEvent {
     @SubscribeEvent
     public static void registerDebugEntries(RegisterDebugEntriesEvent event) {
         var id = MementoInAbyss.asResource("cross_dimension_lod");
-        event.register(id, CrossDimensionLodDebugEntry.INSTANCE);
+        event.register(id, LodDebugEntry.INSTANCE);
         event.includeInProfile(id, DebugScreenProfile.DEFAULT, DebugScreenEntryStatus.IN_OVERLAY);
         event.includeInProfile(
                 id, DebugScreenProfile.PERFORMANCE, DebugScreenEntryStatus.IN_OVERLAY);
@@ -189,8 +192,8 @@ public final class ClientEvent {
         TheAbyssFogRenderer.invalidateBiomes();
         ArtifactEnhancementMaterialTooltip.clear();
         LampTubeClientRecipes.clear();
-        CrossDimensionLodRenderer.disconnect();
-        CrossDimensionLodDebugEntry.clear();
+        LodRenderer.disconnect();
+        LodDebugEntry.clear();
         StarCompassOverlay.clear();
         WhistleComboHandler.reset();
         RopeFreeEndGrabHandler.clear();
@@ -231,7 +234,7 @@ public final class ClientEvent {
     @SubscribeEvent
     public static void clientTick(ClientTickEvent.Post event) {
         TheAbyssFogRenderer.clientTick();
-        CrossDimensionLodRenderer.clientTick();
+        LodRenderer.clientTick();
         WhistleComboHandler.tick();
         RopeFreeEndGrabHandler.tick();
     }

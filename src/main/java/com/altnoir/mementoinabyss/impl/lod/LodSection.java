@@ -1,6 +1,6 @@
 package com.altnoir.mementoinabyss.impl.lod;
 
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload.Section;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import com.altnoir.mementoinabyss.mixin.accessor.PalettedContainerDataAccessor;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import java.lang.invoke.MethodHandles;

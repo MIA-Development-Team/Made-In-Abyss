@@ -1,36 +1,34 @@
 package com.altnoir.mementoinabyss.network;
 
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodControlPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodDebugPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodReceiptPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodViewPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodControlPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodDebugPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodReceiptPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodViewPayload;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 /** Registers all common network payload codecs in one place. */
 public final class MiaNetwork {
-    private static final String PROTOCOL_VERSION = "19";
+    private static final String PROTOCOL_VERSION = "20";
 
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL_VERSION);
+        registrar.playToClient(LodCachePayload.TYPE, LodCachePayload.STREAM_CODEC);
+        registrar.playToServer(
+                LodCachePayload.Reply.TYPE,
+                LodCachePayload.Reply.STREAM_CODEC,
+                LodCachePayload.Reply::handle);
         registrar.playToClient(CompassTargetPayload.TYPE, CompassTargetPayload.STREAM_CODEC);
-        registrar.playToClient(
-                CrossDimensionLodBatchPayload.TYPE, CrossDimensionLodBatchPayload.STREAM_CODEC);
-        registrar.playToClient(
-                CrossDimensionLodDebugPayload.TYPE, CrossDimensionLodDebugPayload.STREAM_CODEC);
+        registrar.playToClient(LodBatchPayload.TYPE, LodBatchPayload.STREAM_CODEC);
+        registrar.playToClient(LodDebugPayload.TYPE, LodDebugPayload.STREAM_CODEC);
         registrar.playToClient(RopeSnapshotPayload.TYPE, RopeSnapshotPayload.STREAM_CODEC);
         registrar.playToServer(
-                CrossDimensionLodViewPayload.TYPE,
-                CrossDimensionLodViewPayload.STREAM_CODEC,
-                CrossDimensionLodViewPayload::handle);
+                LodViewPayload.TYPE, LodViewPayload.STREAM_CODEC, LodViewPayload::handle);
         registrar.playToServer(
-                CrossDimensionLodReceiptPayload.TYPE,
-                CrossDimensionLodReceiptPayload.STREAM_CODEC,
-                CrossDimensionLodReceiptPayload::handle);
+                LodReceiptPayload.TYPE, LodReceiptPayload.STREAM_CODEC, LodReceiptPayload::handle);
         registrar.playToServer(
-                CrossDimensionLodControlPayload.TYPE,
-                CrossDimensionLodControlPayload.STREAM_CODEC,
-                CrossDimensionLodControlPayload::handle);
+                LodControlPayload.TYPE, LodControlPayload.STREAM_CODEC, LodControlPayload::handle);
         registrar.playToServer(
                 AdjustRopeLengthPayload.TYPE,
                 AdjustRopeLengthPayload.STREAM_CODEC,

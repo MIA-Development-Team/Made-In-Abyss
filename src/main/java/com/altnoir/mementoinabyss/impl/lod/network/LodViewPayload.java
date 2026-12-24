@@ -13,18 +13,15 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /** Camera interest, not arbitrary chunk requests. Server bounds position, cadence, radius and work credits. */
-public record CrossDimensionLodViewPayload(String linkId, long sequence, int radius, LodView view)
+public record LodViewPayload(String linkId, long sequence, int radius, LodView view)
         implements CustomPacketPayload {
-    public static final Type<CrossDimensionLodViewPayload> TYPE =
+    public static final Type<LodViewPayload> TYPE =
             new Type<>(
                     Identifier.fromNamespaceAndPath(MementoInAbyss.ID, "cross_dimension_lod_view"));
-    public static final StreamCodec<RegistryFriendlyByteBuf, CrossDimensionLodViewPayload>
-            STREAM_CODEC =
-                    StreamCodec.ofMember(
-                            CrossDimensionLodViewPayload::encode,
-                            CrossDimensionLodViewPayload::decode);
+    public static final StreamCodec<RegistryFriendlyByteBuf, LodViewPayload> STREAM_CODEC =
+            StreamCodec.ofMember(LodViewPayload::encode, LodViewPayload::decode);
 
-    public CrossDimensionLodViewPayload {
+    public LodViewPayload {
         Objects.requireNonNull(view, "view");
         if (linkId.isBlank()
                 || linkId.length() > 256
@@ -52,7 +49,7 @@ public record CrossDimensionLodViewPayload(String linkId, long sequence, int rad
         }
     }
 
-    private static CrossDimensionLodViewPayload decode(RegistryFriendlyByteBuf buffer) {
+    private static LodViewPayload decode(RegistryFriendlyByteBuf buffer) {
         String link = buffer.readUtf(256);
         long sequence = buffer.readLong();
         int radius = buffer.readVarInt();
@@ -68,11 +65,10 @@ public record CrossDimensionLodViewPayload(String linkId, long sequence, int rad
                             buffer.readFloat(),
                             buffer.readFloat(),
                             buffer.readFloat()));
-        return new CrossDimensionLodViewPayload(
-                link, sequence, radius, new LodView(x, y, z, scale, planes));
+        return new LodViewPayload(link, sequence, radius, new LodView(x, y, z, scale, planes));
     }
 
-    public static void handle(CrossDimensionLodViewPayload payload, IPayloadContext context) {
+    public static void handle(LodViewPayload payload, IPayloadContext context) {
         context.enqueueWork(
                 () -> {
                     if (context.player() instanceof ServerPlayer player)

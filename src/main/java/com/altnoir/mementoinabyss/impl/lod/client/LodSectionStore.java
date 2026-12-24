@@ -1,10 +1,10 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.impl.lod.LodSection;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload.Section;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodReceiptPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodTransfer;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
+import com.altnoir.mementoinabyss.impl.lod.network.LodReceiptPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodTransfer;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -14,7 +14,7 @@ import java.util.function.LongPredicate;
 import org.jspecify.annotations.Nullable;
 
 /** Client-thread transactional section store. No Minecraft, model or GPU access. */
-final class CrossDimensionLodSectionStore {
+final class LodSectionStore {
     private static final int MAX_STAGING = 64;
     private static final long STAGING_TIMEOUT_TICKS = 200;
     private final Long2ObjectOpenHashMap<Column> columns = new Long2ObjectOpenHashMap<>();
@@ -22,7 +22,7 @@ final class CrossDimensionLodSectionStore {
     private int stagingCount;
     private String link;
 
-    private boolean selectStream(CrossDimensionLodTransfer t) {
+    private boolean selectStream(LodTransfer t) {
         if (t.streamEpoch() < epoch) return false;
         if (t.streamEpoch() > epoch) {
             clear();
@@ -32,28 +32,38 @@ final class CrossDimensionLodSectionStore {
         return t.linkId().equals(link);
     }
 
-    List<Section> snapshot(CrossDimensionLodTransfer t) {
+    List<Section> snapshot(LodTransfer t) {
         Column column = columns.get(t.chunkKey());
         return column != null && t.equals(column.applied)
                 ? Arrays.stream(column.sections).filter(Objects::nonNull).toList()
                 : List.of();
     }
 
-    Result accept(CrossDimensionLodBatchPayload payload, long now) {
+    Result accept(LodBatchPayload payload, long now) {
         return apply(payload.transfer(), payload.sections(), payload.commit(), now);
     }
 
-    private Result apply(
-            CrossDimensionLodTransfer t, List<Section> updates, boolean commit, long now) {
+    boolean seed(LodTransfer t, List<Section> sections) {
+        if (!selectStream(t)) return false;
+        var previous = columns.get(t.chunkKey());
+        if (previous != null && previous.latestId >= t.transferId()) return false;
+        var column = new Column();
+        column.sections = new Section[t.sectionCount()];
+        for (var section : sections) column.sections[section.sectionY()] = section;
+        column.applied = t;
+        column.latestId = t.transferId();
+        if (previous != null && previous.pending != null) stagingCount--;
+        columns.put(t.chunkKey(), column);
+        return true;
+    }
+
+    private Result apply(LodTransfer t, List<Section> updates, boolean commit, long now) {
         if (!selectStream(t)) return Result.NONE;
         Column column = columns.computeIfAbsent(t.chunkKey(), ignored -> new Column());
         if (t.transferId() < column.latestId) return Result.NONE;
         if (column.applied != null && t.transferId() == column.applied.transferId()) {
             return commit && t.equals(column.applied)
-                    ? new Result(
-                            List.of(),
-                            CrossDimensionLodReceiptPayload.of(
-                                    t, CrossDimensionLodReceiptPayload.APPLIED))
+                    ? new Result(List.of(), LodReceiptPayload.of(t, LodReceiptPayload.APPLIED))
                     : Result.NONE;
         }
         if (t.transferId() == column.latestId && column.blocked) return Result.NONE;
@@ -105,29 +115,24 @@ final class CrossDimensionLodSectionStore {
         column.applied = t;
         column.pending = null;
         stagingCount--;
-        return new Result(
-                changed,
-                CrossDimensionLodReceiptPayload.of(t, CrossDimensionLodReceiptPayload.APPLIED));
+        return new Result(changed, LodReceiptPayload.of(t, LodReceiptPayload.APPLIED));
     }
 
-    private static boolean sameBounds(CrossDimensionLodTransfer a, CrossDimensionLodTransfer b) {
+    private static boolean sameBounds(LodTransfer a, LodTransfer b) {
         return a.minY() == b.minY()
                 && a.sectionCount() == b.sectionCount()
                 && a.displayYOffset() == b.displayYOffset();
     }
 
-    private Result reject(Column column, CrossDimensionLodTransfer transfer) {
+    private Result reject(Column column, LodTransfer transfer) {
         if (column.pending != null) stagingCount--;
         column.pending = null;
         column.blocked = true;
-        return new Result(
-                List.of(),
-                CrossDimensionLodReceiptPayload.of(
-                        transfer, CrossDimensionLodReceiptPayload.RESYNC));
+        return new Result(List.of(), LodReceiptPayload.of(transfer, LodReceiptPayload.RESYNC));
     }
 
-    List<CrossDimensionLodReceiptPayload> expire(long now) {
-        List<CrossDimensionLodReceiptPayload> receipts = new ArrayList<>();
+    List<LodReceiptPayload> expire(long now) {
+        List<LodReceiptPayload> receipts = new ArrayList<>();
         for (Column column : columns.values()) {
             if (column.pending != null && now - column.pending.started >= STAGING_TIMEOUT_TICKS) {
                 receipts.add(reject(column, column.pending.transfer).receipt());
@@ -154,26 +159,26 @@ final class CrossDimensionLodSectionStore {
         link = null;
     }
 
-    record Result(List<Section> changed, @Nullable CrossDimensionLodReceiptPayload receipt) {
+    record Result(List<Section> changed, @Nullable LodReceiptPayload receipt) {
         private static final Result NONE = new Result(List.of(), null);
     }
 
     private static final class Column {
         long latestId;
         boolean blocked;
-        CrossDimensionLodTransfer applied;
+        LodTransfer applied;
         Section[] sections;
         Pending pending;
     }
 
     private static final class Pending {
-        final CrossDimensionLodTransfer transfer;
+        final LodTransfer transfer;
         final Section[] sections;
         final long started;
         int received;
         boolean commit;
 
-        Pending(CrossDimensionLodTransfer transfer, long now) {
+        Pending(LodTransfer transfer, long now) {
             this.transfer = transfer;
             this.started = now;
             this.sections = new Section[transfer.sectionCount()];
