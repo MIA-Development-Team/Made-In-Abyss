@@ -3,12 +3,15 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
 
 /** The immutable, seed-bound wall shared by the two dimension ends. */
+@Accessors(fluent = true)
 public final class SharedAbyssWall implements DensityFunction.SimpleFunction {
     public static final double RELIEF = 24;
     public static final KeyDispatchDataCodec<SharedAbyssWall> CODEC =
@@ -31,10 +34,10 @@ public final class SharedAbyssWall implements DensityFunction.SimpleFunction {
                                                             .optionalFieldOf("bound", false)
                                                             .forGetter(SharedAbyssWall::bound))
                                             .apply(i, SharedAbyssWall::new)));
-    private final double layoutRadius;
-    private final long seed;
-    private final int phaseOffset;
-    private final boolean bound;
+    @Getter private final double layoutRadius;
+    @Getter private final long seed;
+    @Getter private final int phaseOffset;
+    @Getter private final boolean bound;
     private final DensityFunction noise;
 
     private SharedAbyssWall(double layoutRadius, long seed, int phaseOffset, boolean bound) {
@@ -77,24 +80,8 @@ public final class SharedAbyssWall implements DensityFunction.SimpleFunction {
         return bind(seed);
     }
 
-    public double layoutRadius() {
-        return layoutRadius;
-    }
-
     public double baseRadius() {
         return layoutRadius + RELIEF;
-    }
-
-    public long seed() {
-        return seed;
-    }
-
-    public int phaseOffset() {
-        return phaseOffset;
-    }
-
-    public boolean bound() {
-        return bound;
     }
 
     public double boundaryRadius(FunctionContext context) {

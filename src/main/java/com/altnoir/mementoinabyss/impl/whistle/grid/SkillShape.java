@@ -2,6 +2,7 @@ package com.altnoir.mementoinabyss.impl.whistle.grid;
 
 import java.util.HashSet;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
 
 public record SkillShape(Set<GridCell> cells) {
     public SkillShape {
@@ -71,7 +72,7 @@ public record SkillShape(Set<GridCell> cells) {
         return true;
     }
 
-    private static boolean isBetter(GridRectangle candidate, GridRectangle current) {
+    private static boolean isBetter(GridRectangle candidate, @Nullable GridRectangle current) {
         if (current == null || candidate.area() != current.area()) {
             return current == null || candidate.area() > current.area();
         }

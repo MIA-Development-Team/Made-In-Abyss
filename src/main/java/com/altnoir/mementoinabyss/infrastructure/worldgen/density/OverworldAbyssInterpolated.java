@@ -2,13 +2,17 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.synth.BlendedNoise;
+import org.jspecify.annotations.Nullable;
 
 /** Evaluate the actual interpolation lattice when querying a column outside NoiseChunk's loop. */
+@Accessors(fluent = true)
 public final class OverworldAbyssInterpolated implements DensityFunction {
     public static final KeyDispatchDataCodec<OverworldAbyssInterpolated> CODEC =
             KeyDispatchDataCodec.of(
@@ -31,9 +35,9 @@ public final class OverworldAbyssInterpolated implements DensityFunction {
                                                                     OverworldAbyssInterpolated
                                                                             ::cellHeight))
                                             .apply(instance, OverworldAbyssInterpolated::new)));
-    private final DensityFunction input;
-    private final int cellWidth, cellHeight;
-    private final Blender boundBlender;
+    @Getter private final DensityFunction input;
+    @Getter private final int cellWidth, cellHeight;
+    private final @Nullable Blender boundBlender;
     private final int hash;
     private final ThreadLocal<Cell> cache;
 
@@ -42,7 +46,7 @@ public final class OverworldAbyssInterpolated implements DensityFunction {
     }
 
     private OverworldAbyssInterpolated(
-            DensityFunction input, int cellWidth, int cellHeight, Blender blender) {
+            DensityFunction input, int cellWidth, int cellHeight, @Nullable Blender blender) {
         if (cellWidth < 1 || cellWidth > 64 || cellHeight < 1 || cellHeight > 64)
             throw new IllegalArgumentException("Invalid interpolation lattice");
         this.input = input;
@@ -58,18 +62,6 @@ public final class OverworldAbyssInterpolated implements DensityFunction {
 
     public OverworldAbyssInterpolated withBlender(Blender blender) {
         return new OverworldAbyssInterpolated(input, cellWidth, cellHeight, blender);
-    }
-
-    public DensityFunction input() {
-        return input;
-    }
-
-    public int cellWidth() {
-        return cellWidth;
-    }
-
-    public int cellHeight() {
-        return cellHeight;
     }
 
     public static FunctionContext context(int x, int y, int z, Blender blender) {

@@ -61,13 +61,13 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
 
     @Getter private @Nullable BlockPos connectedPos;
     private @Nullable Vec3 freeEnd;
-    private @Nullable double[] synchronizedPoints;
+    private double @Nullable [] synchronizedPoints;
     @Getter private double ropeLength;
     @Getter private @Nullable RopeSimulation clientRope;
     private @Nullable RopeSimulation serverRope;
     private int clientGrabbedPoint = -1;
-    private @Nullable double[] clientCorrectionTarget;
-    private @Nullable double[] lastBroadcastPoints;
+    private double @Nullable [] clientCorrectionTarget;
+    private double @Nullable [] lastBroadcastPoints;
     private @Nullable UUID serverGrabber;
     private int serverGrabbedPoint = -1;
     private @Nullable Vec3 serverGrabPosition;
@@ -137,7 +137,7 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
                 && this.level != null
                 && this.level.getBlockEntity(oldConnection)
                         instanceof RopeConnectorBlockEntity other
-                && this.worldPosition.equals(other.connectedPos)) {
+                && Objects.equals(this.worldPosition, other.connectedPos)) {
             other.clearConnectionInternal();
         }
     }
@@ -250,7 +250,7 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
         }
         if (!(this.level.getBlockEntity(this.connectedPos)
                         instanceof RopeConnectorBlockEntity other)
-                || !this.worldPosition.equals(other.connectedPos)) {
+                || !Objects.equals(this.worldPosition, other.connectedPos)) {
             this.clearConnectionInternal();
         }
     }
@@ -285,19 +285,15 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
 
     private @Nullable RopeSimulation createSimulation(
             RopeParameters parameters, boolean collisions) {
-        if (this.level == null || this.connectedPos == null && this.freeEnd == null) {
+        Vec3 end = endPosition();
+        if (this.level == null || end == null) {
             return null;
         }
 
         double startX = this.worldPosition.getX() + 0.5;
         double startY = this.worldPosition.getY() + ATTACHMENT_Y;
         double startZ = this.worldPosition.getZ() + 0.5;
-        double endX = this.connectedPos != null ? this.connectedPos.getX() + 0.5 : this.freeEnd.x();
-        double endY =
-                this.connectedPos != null
-                        ? this.connectedPos.getY() + ATTACHMENT_Y
-                        : this.freeEnd.y();
-        double endZ = this.connectedPos != null ? this.connectedPos.getZ() + 0.5 : this.freeEnd.z();
+        double endX = end.x(), endY = end.y(), endZ = end.z();
         double directDistance =
                 Math.sqrt(square(endX - startX) + square(endY - startY) + square(endZ - startZ));
         double safeLength = Math.max(this.ropeLength, directDistance);
@@ -373,7 +369,7 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
         return this.level != null && this.level.isClientSide() ? this.clientRope : this.serverRope;
     }
 
-    public void acceptServerSnapshot(double[] points) {
+    public void acceptServerSnapshot(double @Nullable [] points) {
         if (points == null || points.length < 6 || points.length % 3 != 0) {
             return;
         }
@@ -481,11 +477,10 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
         this.serverGrabTarget = target;
         this.serverRope.attachPoint(
                 point,
-                out ->
-                        out.set(
-                                this.serverGrabPosition.x(),
-                                this.serverGrabPosition.y(),
-                                this.serverGrabPosition.z()));
+                out -> {
+                    var position = this.serverGrabPosition;
+                    if (position != null) out.set(position.x(), position.y(), position.z());
+                });
         return true;
     }
 
@@ -608,9 +603,7 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
         } else {
             this.synchronizedPoints = null;
         }
-        if (this.clientRope != null
-                && this.synchronizedPoints != null
-                && this.clientRope.applyPoints(this.synchronizedPoints, 0.3)) {
+        if (this.clientRope != null && this.clientRope.applyPoints(this.synchronizedPoints, 0.3)) {
             this.simulatedConnectedPos = this.connectedPos;
             this.simulatedFreeEnd = this.freeEnd;
             this.simulatedLength = this.ropeLength;
@@ -626,7 +619,7 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
     }
 
     @Override
-    public @Nullable Packet<ClientGamePacketListener> getUpdatePacket() {
+    public Packet<ClientGamePacketListener> getUpdatePacket() {
         return ClientboundBlockEntityDataPacket.create(this);
     }
 
@@ -649,13 +642,17 @@ public final class RopeConnectorBlockEntity extends BlockEntity {
                 && Double.isFinite(position.z());
     }
 
+    private @Nullable Vec3 endPosition() {
+        return this.connectedPos != null ? attachment(this.connectedPos) : this.freeEnd;
+    }
+
     private void initializeStraightSnapshot() {
-        if (this.connectedPos == null && this.freeEnd == null) {
+        Vec3 end = endPosition();
+        if (end == null) {
             this.synchronizedPoints = null;
             return;
         }
         Vec3 start = attachment(this.worldPosition);
-        Vec3 end = this.connectedPos != null ? attachment(this.connectedPos) : this.freeEnd;
         double directDistance = start.distanceTo(end);
         double safeLength = Math.max(this.ropeLength, directDistance);
         this.synchronizedPoints =

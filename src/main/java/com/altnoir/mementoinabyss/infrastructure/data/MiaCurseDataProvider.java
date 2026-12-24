@@ -19,7 +19,7 @@ public class MiaCurseDataProvider extends CurseDataProvider {
     protected void generate(HolderLookup.Provider lookup) {
         curse(MiaDimensions.THE_ABYSS_LEVEL.identifier())
                 .level(1)
-                .effect(new CurseEffect(MobEffects.HUNGER.getKey(), 1, 200))
-                .effect(new CurseEffect(MobEffects.NAUSEA.getKey(), 1, 200));
+                .effect(new CurseEffect(MobEffects.HUNGER.unwrapKey().orElseThrow(), 1, 200))
+                .effect(new CurseEffect(MobEffects.NAUSEA.unwrapKey().orElseThrow(), 1, 200));
     }
 }

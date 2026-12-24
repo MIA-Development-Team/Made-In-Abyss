@@ -185,6 +185,8 @@ public final class ArtifactEnhancementScreen
                         && relativeX < BUTTON_WIDTH
                         && relativeY < BUTTON_HEIGHT
                         && menu.hasMaterial(recipe)
+                        && minecraft.player != null
+                        && minecraft.gameMode != null
                         && menu.clickMenuButton(minecraft.player, index)) {
                     Minecraft.getInstance()
                             .getSoundManager()

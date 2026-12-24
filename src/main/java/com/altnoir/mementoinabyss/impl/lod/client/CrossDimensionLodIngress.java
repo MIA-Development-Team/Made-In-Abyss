@@ -1,11 +1,12 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
+import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodReceiptPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodStreamPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodTransfer;
 import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.jspecify.annotations.Nullable;
 
 /** Count- and byte-bounded network mailbox. No Minecraft access or feedback sends on the network thread. */
 final class CrossDimensionLodIngress {
@@ -25,7 +26,7 @@ final class CrossDimensionLodIngress {
         this.retainedCapacity = retainedCapacity;
     }
 
-    synchronized void offer(CrossDimensionLodStreamPayload payload) {
+    synchronized void offer(CrossDimensionLodBatchPayload payload) {
         var transfer = payload.transfer();
         if (transfer.streamEpoch() < epoch) return;
         if (transfer.streamEpoch() > epoch) {
@@ -48,7 +49,6 @@ final class CrossDimensionLodIngress {
         retainedBytes += retained;
     }
 
-    /** Observe a stream reset before servicing the independent cache-completion lane. */
     synchronized boolean takeReset() {
         boolean value = reset;
         reset = false;
@@ -66,7 +66,7 @@ final class CrossDimensionLodIngress {
         return result;
     }
 
-    synchronized CrossDimensionLodReceiptPayload pollRejected() {
+    synchronized @Nullable CrossDimensionLodReceiptPayload pollRejected() {
         var iterator = rejected.values().iterator();
         if (!iterator.hasNext()) return null;
         var transfer = iterator.next();
@@ -94,7 +94,7 @@ final class CrossDimensionLodIngress {
         reset = false;
     }
 
-    private record Entry(CrossDimensionLodStreamPayload payload, int bytes, int retainedBytes) {}
+    private record Entry(CrossDimensionLodBatchPayload payload, int bytes, int retainedBytes) {}
 
-    record Poll(boolean reset, CrossDimensionLodStreamPayload payload) {}
+    record Poll(boolean reset, @Nullable CrossDimensionLodBatchPayload payload) {}
 }

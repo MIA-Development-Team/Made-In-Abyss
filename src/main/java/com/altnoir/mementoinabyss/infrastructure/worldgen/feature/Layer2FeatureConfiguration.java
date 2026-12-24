@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.feature;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.stream.Stream;
 import net.minecraft.core.Holder;
@@ -10,13 +11,13 @@ import net.minecraft.world.level.levelgen.feature.configurations.FeatureConfigur
 public record Layer2FeatureConfiguration(
         Holder<ConfiguredFeature<?, ?>> feature, boolean allowFluids, boolean submerged)
         implements FeatureConfiguration {
+    private static final MapCodec<Holder<ConfiguredFeature<?, ?>>> FEATURE =
+            ConfiguredFeature.CODEC.fieldOf("feature");
     public static final Codec<Layer2FeatureConfiguration> CODEC =
             RecordCodecBuilder.create(
                     instance ->
                             instance.group(
-                                            ConfiguredFeature.CODEC
-                                                    .fieldOf("feature")
-                                                    .forGetter(Layer2FeatureConfiguration::feature),
+                                            FEATURE.forGetter(Layer2FeatureConfiguration::feature),
                                             Codec.BOOL
                                                     .optionalFieldOf("allow_fluids", false)
                                                     .forGetter(

@@ -5,6 +5,8 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
 import java.util.stream.Stream;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
 import net.minecraft.resources.ResourceKey;
@@ -37,7 +39,10 @@ public final class OverworldAbyssBiomeSource extends BiomeSource {
                                                     .forGetter(source -> source.shape))
                                     .apply(instance, OverworldAbyssBiomeSource::new));
 
+    @Getter
+    @Accessors(fluent = true)
     private final BiomeSource delegate;
+
     private final Holder<Biome> innerBiome;
     private final List<Holder<Biome>> landFallbacks;
     private final OverworldAbyssShape shape;
@@ -51,10 +56,6 @@ public final class OverworldAbyssBiomeSource extends BiomeSource {
         this.innerBiome = innerBiome;
         this.landFallbacks = List.copyOf(landFallbacks);
         this.shape = shape;
-    }
-
-    public BiomeSource delegate() {
-        return delegate;
     }
 
     public static BiomeSource unwrap(BiomeSource source) {

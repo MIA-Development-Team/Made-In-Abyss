@@ -3,12 +3,15 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.LinkedHashMap;
 import java.util.Objects;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
 import net.minecraft.world.level.levelgen.blending.Blender;
 
 /** Height-normalized terrain input. Cave nodes consume it before their usual vanilla processing. */
+@Accessors(fluent = true)
 public final class OverworldAbyssSloped implements DensityFunction {
     public static final KeyDispatchDataCodec<OverworldAbyssSloped> CODEC =
             KeyDispatchDataCodec.of(
@@ -38,8 +41,8 @@ public final class OverworldAbyssSloped implements DensityFunction {
                                                             .forGetter(
                                                                     OverworldAbyssSloped::factor))
                                             .apply(i, OverworldAbyssSloped::new)));
-    private final DensityFunction input, baseNoise, factor, referenceHeight;
-    private final OverworldAbyssShape shape;
+    @Getter private final DensityFunction input, baseNoise, factor, referenceHeight;
+    @Getter private final OverworldAbyssShape shape;
     private final int hash;
     private final ThreadLocal<Columns> columns = ThreadLocal.withInitial(Columns::new);
 
@@ -55,26 +58,6 @@ public final class OverworldAbyssSloped implements DensityFunction {
         this.factor = factor;
         this.referenceHeight = referenceHeight;
         this.hash = Objects.hash(input, baseNoise, shape, factor, referenceHeight);
-    }
-
-    public DensityFunction input() {
-        return input;
-    }
-
-    public DensityFunction baseNoise() {
-        return baseNoise;
-    }
-
-    public OverworldAbyssShape shape() {
-        return shape;
-    }
-
-    public DensityFunction factor() {
-        return factor;
-    }
-
-    public DensityFunction referenceHeight() {
-        return referenceHeight;
     }
 
     @Override

@@ -4,6 +4,8 @@ import com.mojang.serialization.Codec;
 import io.netty.buffer.ByteBuf;
 import java.util.function.IntFunction;
 import java.util.function.UnaryOperator;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Style;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -27,7 +29,11 @@ public enum ArtifactGrade implements StringRepresentable {
             ByteBufCodecs.idMapper(BY_ID, ArtifactGrade::ordinal);
 
     private final String serializedName;
+
+    @Getter
+    @Accessors(fluent = true)
     private final int defaultMaxEnhancementLevel;
+
     private final ChatFormatting color;
 
     ArtifactGrade(String serializedName, int defaultMaxEnhancementLevel, ChatFormatting color) {
@@ -39,10 +45,6 @@ public enum ArtifactGrade implements StringRepresentable {
     @Override
     public String getSerializedName() {
         return serializedName;
-    }
-
-    public int defaultMaxEnhancementLevel() {
-        return defaultMaxEnhancementLevel;
     }
 
     public UnaryOperator<Style> style() {

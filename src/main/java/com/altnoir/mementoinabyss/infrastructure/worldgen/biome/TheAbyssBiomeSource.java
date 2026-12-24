@@ -10,6 +10,8 @@ import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup.RegistryLookup;
 import net.minecraft.core.QuartPos;
@@ -22,18 +24,22 @@ import net.minecraft.world.level.levelgen.NoiseRouter;
 import org.jspecify.annotations.Nullable;
 
 public final class TheAbyssBiomeSource extends BiomeSource {
+    // The registry lookup is supplied by the decoder. Data generation encodes only the definition.
     public static final MapCodec<TheAbyssBiomeSource> CODEC =
-            RecordCodecBuilder.mapCodec(
-                    i ->
-                            i.group(
-                                            Definition.CODEC.forGetter(
-                                                    TheAbyssBiomeSource::definition),
-                                            RegistryOps.retrieveRegistryLookup(
-                                                            Layer2Biomes.REGISTRY_KEY)
-                                                    .forGetter(source -> null))
-                                    .apply(i, TheAbyssBiomeSource::new));
+            MapCodec.of(
+                    Definition.CODEC.comap(TheAbyssBiomeSource::definition),
+                    Definition.CODEC.ap(
+                            RegistryOps.retrieveRegistryLookup(Layer2Biomes.REGISTRY_KEY)
+                                    .map(
+                                            groups ->
+                                                    definition ->
+                                                            new TheAbyssBiomeSource(
+                                                                    definition, groups))));
 
+    @Getter
+    @Accessors(fluent = true)
     private final Definition definition;
+
     private final @Nullable Layer2Layout layout;
     private final Supplier<Layer2BiomePalette> palette;
     private final AbyssClimateSampler climate;
@@ -72,10 +78,6 @@ public final class TheAbyssBiomeSource extends BiomeSource {
                         : new Layer2BiomeSampler(layout, palette.get(), definition.innerBiome());
         layer1MaxDepth = Climate.quantizeCoord(definition.layer1MaxDepth());
         invertedMinDepth = Climate.quantizeCoord(definition.invertedMinDepth());
-    }
-
-    public Definition definition() {
-        return definition;
     }
 
     public Layer2Layout layout() {

@@ -10,19 +10,20 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.item.Item;
 import net.neoforged.neoforge.event.entity.player.ItemTooltipEvent;
+import org.jspecify.annotations.Nullable;
 
 public record ItemDescription(
         List<Component> defaultLines, List<Component> shiftLines, List<Component> controlLines) {
-    public static ItemDescription create(Item item, TooltipPalette palette) {
+    public static @Nullable ItemDescription create(Item item, TooltipPalette palette) {
         return create(item, palette, false, false);
     }
 
-    public static ItemDescription create(
+    public static @Nullable ItemDescription create(
             Item item, TooltipPalette palette, boolean externalControls) {
         return create(item, palette, externalControls, false);
     }
 
-    public static ItemDescription create(
+    public static @Nullable ItemDescription create(
             Item item,
             TooltipPalette palette,
             boolean externalControls,

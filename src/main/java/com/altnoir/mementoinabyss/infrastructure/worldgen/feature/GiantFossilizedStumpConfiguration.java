@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.feature;
 
 import com.mojang.serialization.Codec;
+import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import net.minecraft.core.Holder;
 import net.minecraft.util.valueproviders.IntProvider;
@@ -21,6 +22,8 @@ public record GiantFossilizedStumpConfiguration(
         Holder<ConfiguredFeature<?, ?>> mossPatch,
         int mossPatches)
         implements FeatureConfiguration {
+    private static final MapCodec<Holder<ConfiguredFeature<?, ?>>> MOSS_PATCH =
+            ConfiguredFeature.CODEC.fieldOf("moss_patch");
     public static final Codec<GiantFossilizedStumpConfiguration> CODEC =
             RecordCodecBuilder.create(
                     i ->
@@ -65,11 +68,8 @@ public record GiantFossilizedStumpConfiguration(
                                                     .forGetter(
                                                             GiantFossilizedStumpConfiguration
                                                                     ::rootDepth),
-                                            ConfiguredFeature.CODEC
-                                                    .fieldOf("moss_patch")
-                                                    .forGetter(
-                                                            GiantFossilizedStumpConfiguration
-                                                                    ::mossPatch),
+                                            MOSS_PATCH.forGetter(
+                                                    GiantFossilizedStumpConfiguration::mossPatch),
                                             Codec.intRange(0, 8)
                                                     .fieldOf("moss_patches")
                                                     .forGetter(

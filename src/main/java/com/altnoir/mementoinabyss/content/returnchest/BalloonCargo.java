@@ -3,11 +3,9 @@ package com.altnoir.mementoinabyss.content.returnchest;
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
@@ -29,8 +27,8 @@ public final class BalloonCargo extends Entity {
     private static final int ACCELERATION_TICKS = 20;
     private static final int PARCEL_FLIGHT_TICKS = CONSTANT_SPEED_TICKS + ACCELERATION_TICKS / 2;
     public static final int FADE_TICKS = 20;
-    private static final DeferredRegister<EntityType<?>> ENTITIES =
-            DeferredRegister.create(Registries.ENTITY_TYPE, MementoInAbyss.ID);
+    private static final DeferredRegister.Entities ENTITIES =
+            DeferredRegister.createEntities(MementoInAbyss.ID);
     public static final DeferredHolder<EntityType<?>, EntityType<BalloonCargo>> CHEST_BALLOON =
             registerType("chest_balloon", 0.95F, 2.0F);
     public static final DeferredHolder<EntityType<?>, EntityType<BalloonCargo>> PARCEL_BALLOON =
@@ -38,15 +36,11 @@ public final class BalloonCargo extends Entity {
 
     private static DeferredHolder<EntityType<?>, EntityType<BalloonCargo>> registerType(
             String name, float width, float height) {
-        return ENTITIES.register(
+        return ENTITIES.registerEntityType(
                 name,
-                id ->
-                        EntityType.Builder.of(BalloonCargo::new, MobCategory.MISC)
-                                .sized(width, height)
-                                .updateInterval(1)
-                                .noSummon()
-                                .noLootTable()
-                                .build(ResourceKey.create(Registries.ENTITY_TYPE, id)));
+                BalloonCargo::new,
+                MobCategory.MISC,
+                builder -> builder.sized(width, height).updateInterval(1).noSummon().noLootTable());
     }
 
     private static final EntityDataAccessor<Integer> COLOR =

@@ -3,6 +3,8 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.layer2;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
@@ -43,7 +45,10 @@ import net.minecraft.world.ticks.LevelTickAccess;
 import org.jspecify.annotations.Nullable;
 
 public final class Layer2WorldGenLevel implements WorldGenLevel {
+    @Getter
+    @Accessors(fluent = true)
     private final WorldGenLevel original;
+
     private final Layer2Runtime.State state;
     private final boolean structure;
     private final int minY;
@@ -72,10 +77,6 @@ public final class Layer2WorldGenLevel implements WorldGenLevel {
         this.minY = minY;
         this.maxY = maxY;
         this.allowFluids = allowFluids;
-    }
-
-    public WorldGenLevel original() {
-        return original;
     }
 
     public Layer2WorldGenLevel withFluidWrites() {

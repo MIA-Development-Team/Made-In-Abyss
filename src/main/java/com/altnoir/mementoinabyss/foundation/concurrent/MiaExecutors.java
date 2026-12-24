@@ -35,10 +35,7 @@ public final class MiaExecutors {
 
     public enum Priority {
         REAL_CHUNK_CAPTURE(0),
-        LOD_PAGE(1),
-        LOD_MESH(2),
-        LOD_LOAD(3),
-        LOD_PREGEN(3);
+        LOD_LOAD(1);
 
         private final int order;
 
@@ -47,24 +44,12 @@ public final class MiaExecutors {
         }
     }
 
-    public static void execute(Priority priority, Runnable task) {
+    private static void execute(Priority priority, Runnable task) {
         CPU.execute(new PrioritizedTask(priority, NEXT_SEQUENCE.getAndIncrement(), task));
     }
 
     public static Executor executor(Priority priority) {
         return task -> execute(priority, task);
-    }
-
-    public static int threadCount() {
-        return CPU.getCorePoolSize();
-    }
-
-    public static int activeTaskCount() {
-        return CPU.getActiveCount();
-    }
-
-    public static int queuedTaskCount() {
-        return CPU.getQueue().size();
     }
 
     /** Applies the live config without rebuilding the queue or interrupting active tasks. */
@@ -82,17 +67,6 @@ public final class MiaExecutors {
             }
             CPU.prestartAllCoreThreads();
         }
-    }
-
-    /** Drops queued work of one kind without disturbing integrated-server tasks in the same JVM. */
-    public static int discardQueuedTasks(Priority priority) {
-        int before = CPU.getQueue().size();
-        CPU.getQueue()
-                .removeIf(
-                        runnable ->
-                                runnable instanceof PrioritizedTask task
-                                        && task.priority == priority);
-        return before - CPU.getQueue().size();
     }
 
     private record PrioritizedTask(Priority priority, long sequence, Runnable task)

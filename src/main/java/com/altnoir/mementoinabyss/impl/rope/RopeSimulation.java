@@ -2,6 +2,9 @@ package com.altnoir.mementoinabyss.impl.rope;
 
 import java.util.Arrays;
 import java.util.Objects;
+import lombok.Getter;
+import lombok.experimental.Accessors;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Pure Java, allocation-free-per-tick XPBD rope simulation.
@@ -10,12 +13,13 @@ import java.util.Objects;
  * one-way rigid constraints: the endpoint follows the anchor, while the rope
  * never modifies the attached object.</p>
  */
+@Accessors(fluent = true)
 public final class RopeSimulation {
     private static final double MIN_DISTANCE_SQUARED = 1.0E-12;
     private static final double MAX_TICK_SECONDS = 0.1;
 
-    private final RopeParameters parameters;
-    private final int pointCount;
+    @Getter private final RopeParameters parameters;
+    @Getter private final int pointCount;
     private final double[] x;
     private final double[] y;
     private final double[] z;
@@ -496,14 +500,6 @@ public final class RopeSimulation {
                 || point == this.temporaryAnchorPoint && this.temporaryAnchor != null;
     }
 
-    public RopeParameters parameters() {
-        return this.parameters;
-    }
-
-    public int pointCount() {
-        return this.pointCount;
-    }
-
     public double lengthToPoint(int point) {
         this.checkPoint(point);
         double length = 0.0;
@@ -556,11 +552,11 @@ public final class RopeSimulation {
         return points;
     }
 
-    public boolean applyPoints(double[] points, double blend) {
+    public boolean applyPoints(double @Nullable [] points, double blend) {
         return this.applyPoints(points, blend, -1);
     }
 
-    public boolean applyPoints(double[] points, double blend, int ignoredPoint) {
+    public boolean applyPoints(double @Nullable [] points, double blend, int ignoredPoint) {
         if (points == null || points.length != this.pointCount * 3 || !Double.isFinite(blend)) {
             return false;
         }

@@ -5,6 +5,8 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.stream.Stream;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.FluidTags;
@@ -34,7 +36,10 @@ public final class Layer2SurfacePlacement extends PlacementModifier {
                                                     .forGetter(value -> value.maxWaterDepth))
                                     .apply(instance, Layer2SurfacePlacement::of));
 
+    @Getter
+    @Accessors(fluent = true)
     private final Heightmap.Types heightmap;
+
     private final int maxWaterDepth;
 
     private Layer2SurfacePlacement(Heightmap.Types heightmap, int maxWaterDepth) {
@@ -54,10 +59,6 @@ public final class Layer2SurfacePlacement extends PlacementModifier {
         return heightmap == Heightmap.Types.WORLD_SURFACE_WG && maxWaterDepth == -1
                 ? INSTANCE
                 : new Layer2SurfacePlacement(heightmap, maxWaterDepth);
-    }
-
-    public Heightmap.Types heightmap() {
-        return heightmap;
     }
 
     @Override

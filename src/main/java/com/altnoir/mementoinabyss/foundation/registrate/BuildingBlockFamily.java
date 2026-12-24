@@ -5,6 +5,8 @@ import com.altnoir.abysslib.reginth.builders.BlockBuilder;
 import com.altnoir.abysslib.reginth.util.entry.BlockEntry;
 import com.altnoir.abysslib.reginth.util.nullness.NonNullConsumer;
 import java.util.*;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.properties.WoodType;
 import org.jetbrains.annotations.Nullable;
@@ -15,6 +17,8 @@ import org.jetbrains.annotations.Nullable;
  * <p>The base is never registered/generated again. Models, loot, tags and recipes belong to each
  * variant, so variants can be omitted, renamed or configured without duplicating a family.
  */
+@Getter
+@Accessors(fluent = true)
 public final class BuildingBlockFamily {
     private final BlockEntry<? extends Block> base;
     private final Map<BuildingBlockVariant<?>, BlockEntry<?>> variants;
@@ -24,10 +28,6 @@ public final class BuildingBlockFamily {
             Map<BuildingBlockVariant<?>, BlockEntry<?>> variants) {
         this.base = base;
         this.variants = Collections.unmodifiableMap(new LinkedHashMap<>(variants));
-    }
-
-    public BlockEntry<? extends Block> base() {
-        return base;
     }
 
     /**
@@ -41,10 +41,6 @@ public final class BuildingBlockFamily {
                     "Missing " + variant.suffix() + " in " + base.getId());
         }
         return (BlockEntry<B>) entry;
-    }
-
-    public Map<BuildingBlockVariant<?>, BlockEntry<?>> variants() {
-        return variants;
     }
 
     public static Builder stone(Reginth registrate, BlockEntry<? extends Block> base) {
@@ -127,7 +123,7 @@ public final class BuildingBlockFamily {
             ensureMutable();
             Objects.requireNonNull(variant, "variant");
             Objects.requireNonNull(configure, "configure");
-            if (name == null || !name.matches("[a-z0-9/._-]+")) {
+            if (!name.matches("[a-z0-9/._-]+")) {
                 throw new IllegalArgumentException("Invalid family variant name: " + name);
             }
             variants.put(variant, new Registration<>(variant, name, configure));

@@ -1,9 +1,10 @@
 package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
-import com.altnoir.mementoinabyss.impl.lod.server.MiaLodServer;
-import com.altnoir.mementoinabyss.impl.lod.server.MiaLodView;
+import com.altnoir.mementoinabyss.impl.lod.LodView;
+import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
 import java.util.ArrayList;
+import java.util.Objects;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -12,13 +13,8 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
 /** Camera interest, not arbitrary chunk requests. Server bounds position, cadence, radius and work credits. */
-public record CrossDimensionLodViewPayload(
-        String linkId, long sequence, int radius, MiaLodView view, boolean currentTerrainReady)
+public record CrossDimensionLodViewPayload(String linkId, long sequence, int radius, LodView view)
         implements CustomPacketPayload {
-    public CrossDimensionLodViewPayload(String linkId, long sequence, int radius, MiaLodView view) {
-        this(linkId, sequence, radius, view, false);
-    }
-
     public static final Type<CrossDimensionLodViewPayload> TYPE =
             new Type<>(
                     Identifier.fromNamespaceAndPath(MementoInAbyss.ID, "cross_dimension_lod_view"));
@@ -29,14 +25,13 @@ public record CrossDimensionLodViewPayload(
                             CrossDimensionLodViewPayload::decode);
 
     public CrossDimensionLodViewPayload {
-        if (linkId == null
-                || linkId.isBlank()
+        Objects.requireNonNull(view, "view");
+        if (linkId.isBlank()
                 || linkId.length() > 256
                 || sequence <= 0
                 || radius < 16
                 || radius > 2048
-                || radius % 16 != 0
-                || view == null) {
+                || radius % 16 != 0) {
             throw new IllegalArgumentException("Invalid LOD view update");
         }
     }
@@ -55,7 +50,6 @@ public record CrossDimensionLodViewPayload(
             buffer.writeFloat(plane.z());
             buffer.writeFloat(plane.w());
         }
-        buffer.writeBoolean(currentTerrainReady);
     }
 
     private static CrossDimensionLodViewPayload decode(RegistryFriendlyByteBuf buffer) {
@@ -66,27 +60,23 @@ public record CrossDimensionLodViewPayload(
                 y = buffer.readDouble(),
                 z = buffer.readDouble(),
                 scale = buffer.readDouble();
-        var planes = new ArrayList<MiaLodView.Plane>(4);
+        var planes = new ArrayList<LodView.Plane>(4);
         for (int i = 0; i < 4; i++)
             planes.add(
-                    new MiaLodView.Plane(
+                    new LodView.Plane(
                             buffer.readFloat(),
                             buffer.readFloat(),
                             buffer.readFloat(),
                             buffer.readFloat()));
         return new CrossDimensionLodViewPayload(
-                link,
-                sequence,
-                radius,
-                new MiaLodView(x, y, z, scale, planes),
-                buffer.readBoolean());
+                link, sequence, radius, new LodView(x, y, z, scale, planes));
     }
 
     public static void handle(CrossDimensionLodViewPayload payload, IPayloadContext context) {
         context.enqueueWork(
                 () -> {
                     if (context.player() instanceof ServerPlayer player)
-                        MiaLodServer.receiveView(player, payload);
+                        LodServer.receiveView(player, payload);
                 });
     }
 

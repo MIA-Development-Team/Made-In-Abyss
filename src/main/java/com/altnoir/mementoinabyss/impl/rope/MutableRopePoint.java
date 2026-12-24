@@ -1,8 +1,13 @@
 package com.altnoir.mementoinabyss.impl.rope;
 
+import lombok.Getter;
+import lombok.experimental.Accessors;
+
 /**
  * Allocation-free mutable position used at the boundary of the rope API.
  */
+@Getter
+@Accessors(fluent = true)
 public final class MutableRopePoint {
     private double x;
     private double y;
@@ -23,17 +28,5 @@ public final class MutableRopePoint {
 
     public MutableRopePoint set(MutableRopePoint other) {
         return this.set(other.x, other.y, other.z);
-    }
-
-    public double x() {
-        return this.x;
-    }
-
-    public double y() {
-        return this.y;
-    }
-
-    public double z() {
-        return this.z;
     }
 }

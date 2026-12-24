@@ -21,7 +21,6 @@ import net.minecraft.world.level.block.state.StateDefinition;
 import net.minecraft.world.level.block.state.properties.IntegerProperty;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.neoforged.neoforge.transfer.transaction.Transaction;
-import org.jetbrains.annotations.Nullable;
 
 public final class AmethystTubeBlock extends CrystalTubeBlock implements EntityBlock {
     public static final MapCodec<AmethystTubeBlock> CODEC = simpleCodec(AmethystTubeBlock::new);
@@ -59,7 +58,7 @@ public final class AmethystTubeBlock extends CrystalTubeBlock implements EntityB
     }
 
     @Override
-    public @Nullable BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
         return MiaBlockEntityTypes.AMETHYST_LAMPTUBE.create(pos, state);
     }
 
@@ -122,6 +121,7 @@ public final class AmethystTubeBlock extends CrystalTubeBlock implements EntityB
             }
             if (heatCount > 0) {
                 var heat = matched.heatInput();
+                if (heat == null) continue;
                 try (Transaction transaction = Transaction.openRoot()) {
                     int extracted = tube.heatHandler.extract(heat.heat(), heatCount, transaction);
                     if (extracted != heatCount) {

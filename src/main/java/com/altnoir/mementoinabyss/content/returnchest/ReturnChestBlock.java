@@ -160,7 +160,7 @@ public final class ReturnChestBlock extends BaseEntityBlock {
         return InteractionResult.SUCCESS;
     }
 
-    private static ReturnChestBlockEntity resolveController(
+    private static @Nullable ReturnChestBlockEntity resolveController(
             ServerLevel level, BlockPos pos, Player player) {
         if (!ReturnDimensions.canUseChest(level)) {
             ReturnChests.message(player, "chest_dimension");

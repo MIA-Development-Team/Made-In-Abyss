@@ -90,6 +90,7 @@ public final class EnvironmentCubeSkyboxRenderer implements CustomSkyboxRenderer
                                 modelView, new Vector4f(1.0F), new Vector3f(), new Matrix4f());
         GpuTextureView color = minecraft.getMainRenderTarget().getColorTextureView();
         GpuTextureView depth = minecraft.getMainRenderTarget().getDepthTextureView();
+        if (color == null) return false;
 
         try (RenderPass pass =
                 RenderSystem.getDevice()

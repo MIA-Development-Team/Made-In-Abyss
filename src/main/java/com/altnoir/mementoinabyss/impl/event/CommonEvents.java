@@ -3,7 +3,7 @@ package com.altnoir.mementoinabyss.impl.event;
 import com.altnoir.mementoinabyss.content.rope.RopeConnectorBlockEntity;
 import com.altnoir.mementoinabyss.impl.curse.CurseEvent;
 import com.altnoir.mementoinabyss.impl.curse.CurseManager;
-import com.altnoir.mementoinabyss.impl.lod.server.MiaLodServer;
+import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
 import com.altnoir.mementoinabyss.impl.rope.minecraft.RopeClimbing;
 import com.altnoir.mementoinabyss.impl.strippable.StripEvent;
 import com.altnoir.mementoinabyss.impl.tillable.TillEvent;
@@ -25,7 +25,6 @@ import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import net.neoforged.neoforge.event.entity.player.CriticalHitEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
-import net.neoforged.neoforge.event.level.BlockEvent;
 import net.neoforged.neoforge.event.level.ChunkDataEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
@@ -96,45 +95,11 @@ public final class CommonEvents {
     }
 
     @SubscribeEvent
-    public static void onBlockPlace(BlockEvent.EntityPlaceEvent event) {
-        if (event.isCanceled() || !(event.getLevel() instanceof ServerLevel level)) return;
-        MiaLodServer.markBlockDirty(level, event.getPos());
-        if (event instanceof BlockEvent.EntityMultiPlaceEvent multiPlace) {
-            for (var snapshot : multiPlace.getReplacedBlockSnapshots()) {
-                MiaLodServer.markBlockDirty(level, snapshot.getPos());
-            }
-        }
-    }
-
-    @SubscribeEvent
-    public static void onFluidPlace(BlockEvent.FluidPlaceBlockEvent event) {
-        if (!event.isCanceled() && event.getLevel() instanceof ServerLevel level) {
-            MiaLodServer.markBlockDirty(level, event.getPos());
-        }
-    }
-
-    @SubscribeEvent
-    public static void onBlockToolModification(BlockEvent.BlockToolModificationEvent event) {
-        if (!event.isCanceled()
-                && !event.isSimulated()
-                && event.getLevel() instanceof ServerLevel level) {
-            MiaLodServer.markBlockDirty(level, event.getPos());
-        }
-    }
-
-    @SubscribeEvent
-    public static void onFarmlandTrample(BlockEvent.FarmlandTrampleEvent event) {
-        if (!event.isCanceled() && event.getLevel() instanceof ServerLevel level) {
-            MiaLodServer.markBlockDirty(level, event.getPos());
-        }
-    }
-
-    @SubscribeEvent
     public static void onChunkLoad(ChunkEvent.Load event) {
         DelayedCavePillarGenerator.onChunkLoad(event);
         if (event.getLevel() instanceof ServerLevel level) {
             LevelChunk chunk = event.getChunk();
-            MiaLodServer.captureIfNeeded(level, chunk);
+            LodServer.invalidate(level, chunk.getPos());
         }
     }
 
@@ -142,14 +107,14 @@ public final class CommonEvents {
     public static void onChunkUnload(ChunkEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
             LevelChunk chunk = event.getChunk();
-            MiaLodServer.captureIfNeeded(level, chunk);
+            LodServer.invalidate(level, chunk.getPos());
         }
     }
 
     @SubscribeEvent
     public static void onChunkSave(ChunkDataEvent.Save event) {
         if (event.getLevel() instanceof ServerLevel level) {
-            MiaLodServer.captureChanged(level, event.getChunk());
+            LodServer.invalidate(level, event.getChunk().getPos());
         }
     }
 
@@ -157,19 +122,14 @@ public final class CommonEvents {
     public static void onServerTick(ServerTickEvent.Post event) {
         VerticalDimensionTeleporter.tick(event.getServer());
         DelayedCavePillarGenerator.onServerTick(event);
-        MiaLodServer.tick(event.getServer());
+        LodServer.tick(event.getServer());
     }
 
     @SubscribeEvent
     public static void onServerStopped(ServerStoppedEvent event) {
         DelayedCavePillarGenerator.clearPending();
-        MiaLodServer.stop();
+        LodServer.stop();
         VerticalDimensionTeleporter.clear();
-    }
-
-    @SubscribeEvent
-    public static void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
-        if (event.getEntity() instanceof ServerPlayer player) MiaLodServer.onPlayerJoined(player);
     }
 
     @SubscribeEvent
@@ -187,14 +147,14 @@ public final class CommonEvents {
                                 player.getRandom().nextFloat() * 0.4F + 0.8F,
                                 player.getRandom().nextLong()));
             }
-            MiaLodServer.onPlayerChangedDimension(player);
+            LodServer.onPlayerChangedDimension(player);
         }
     }
 
     @SubscribeEvent
     public static void onPlayerLogout(PlayerEvent.PlayerLoggedOutEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) {
-            MiaLodServer.onPlayerLeft(player);
+            LodServer.onPlayerLeft(player);
             VerticalDimensionTeleporter.remove(player);
         }
     }

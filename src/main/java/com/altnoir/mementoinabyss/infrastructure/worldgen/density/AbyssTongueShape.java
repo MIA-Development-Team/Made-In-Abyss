@@ -12,6 +12,7 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
+import org.jspecify.annotations.Nullable;
 
 /** World-local curves; column samples are bounded and never shared between generation workers. */
 public final class AbyssTongueShape {
@@ -278,7 +279,8 @@ public final class AbyssTongueShape {
         return Math.clamp(density, -8, 8);
     }
 
-    private Ribbon ribbon(Curve c, double distance, double angle, double relief, Tip tip) {
+    private @Nullable Ribbon ribbon(
+            Curve c, double distance, double angle, double relief, Tip tip) {
         double u = (c.root - distance) / (c.root - c.tip);
         if (u < -.3 || u > 1.15) return null;
         double progress = Math.clamp(u, 0, 1);

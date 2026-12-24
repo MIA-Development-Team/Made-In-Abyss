@@ -6,10 +6,13 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.Arrays;
 import java.util.Objects;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 
 /** A shared XZ partition; terrain consumes edge distance, biomes consume the region and sector. */
+@Accessors(fluent = true)
 public final class Layer2Layout implements DensityFunction {
     public static final KeyDispatchDataCodec<Layer2Layout> CODEC =
             KeyDispatchDataCodec.of(
@@ -53,12 +56,13 @@ public final class Layer2Layout implements DensityFunction {
                                                             .forGetter(Layer2Layout::salt))
                                             .apply(i, Layer2Layout::new)));
 
-    private final int cellSize, minWaterY, waterLevel, riverBankDistance;
-    private final double primaryRadius, cellJitter;
-    private final DensityFunction warpX, warpZ;
-    private final float openingScale, openingOffset;
-    private final long salt, seed;
-    private final boolean bound;
+    @Getter private final int cellSize, minWaterY, waterLevel, riverBankDistance;
+    @Getter private final double primaryRadius, cellJitter;
+    @Getter private final DensityFunction warpX, warpZ;
+    @Getter private final float openingScale, openingOffset;
+    @Getter private final long salt;
+    private final long seed;
+    @Getter private final boolean bound;
     private final int hash;
     private final ThreadLocal<Columns> cache = ThreadLocal.withInitial(Columns::new);
 
@@ -134,54 +138,6 @@ public final class Layer2Layout implements DensityFunction {
                         salt,
                         seed,
                         bound);
-    }
-
-    public int cellSize() {
-        return cellSize;
-    }
-
-    public double primaryRadius() {
-        return primaryRadius;
-    }
-
-    public double cellJitter() {
-        return cellJitter;
-    }
-
-    public int riverBankDistance() {
-        return riverBankDistance;
-    }
-
-    public DensityFunction warpX() {
-        return warpX;
-    }
-
-    public DensityFunction warpZ() {
-        return warpZ;
-    }
-
-    public int minWaterY() {
-        return minWaterY;
-    }
-
-    public int waterLevel() {
-        return waterLevel;
-    }
-
-    public float openingScale() {
-        return openingScale;
-    }
-
-    public float openingOffset() {
-        return openingOffset;
-    }
-
-    public long salt() {
-        return salt;
-    }
-
-    public boolean bound() {
-        return bound;
     }
 
     public double openingRadius() {

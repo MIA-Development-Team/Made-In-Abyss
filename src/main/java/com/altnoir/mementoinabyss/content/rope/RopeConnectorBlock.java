@@ -46,7 +46,7 @@ public final class RopeConnectorBlock extends BaseEntityBlock {
     }
 
     @Override
-    public @Nullable BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
         return MiaBlockEntityTypes.ROPE_CONNECTOR.create(pos, state);
     }
 

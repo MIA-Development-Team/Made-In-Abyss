@@ -5,17 +5,20 @@ import com.altnoir.mementoinabyss.impl.artifact.ArtifactEnhancement;
 import com.altnoir.mementoinabyss.impl.artifact.ArtifactProfile;
 import com.altnoir.mementoinabyss.impl.rope.RopeEndpointSelection;
 import com.altnoir.mementoinabyss.impl.whistle.component.WhistleLoadout;
+import net.minecraft.core.Registry;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.resources.ResourceKey;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
 public final class MiaDataComponents {
+    private static final ResourceKey<Registry<DataComponentType<?>>> REGISTRY =
+            Registries.DATA_COMPONENT_TYPE;
     private static final DeferredRegister.DataComponents COMPONENTS =
-            DeferredRegister.createDataComponents(
-                    Registries.DATA_COMPONENT_TYPE, MementoInAbyss.ID);
+            DeferredRegister.createDataComponents(REGISTRY, MementoInAbyss.ID);
 
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<ArtifactProfile>>
             ARTIFACT_PROFILE =

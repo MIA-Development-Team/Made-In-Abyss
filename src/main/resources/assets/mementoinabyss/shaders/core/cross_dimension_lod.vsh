@@ -1,38 +1,20 @@
-#version 330
+#version 430 core
 
-#moj_import <minecraft:fog.glsl>
-#moj_import <minecraft:dynamictransforms.glsl>
 #moj_import <minecraft:projection.glsl>
+#moj_import <mementoinabyss:lod_view.glsl>
 
-in vec3 Position;
-in vec4 Color;
-in ivec2 UV1;
-in ivec2 UV2;
-in vec3 Normal;
-
-out float sphericalVertexDistance;
-out float cylindricalVertexDistance;
-out vec4 vertexColor;
-out vec2 tileCoord;
-out vec2 worldHorizontalPosition;
-flat out vec2 spriteMin;
-flat out vec2 spriteMax;
+flat out vec3 rayOrigin;
+noperspective out vec3 nearVector;
 
 void main() {
-    vec4 viewPosition = ModelViewMat * vec4(Position, 1.0);
-    gl_Position = ProjMat * viewPosition;
-    sphericalVertexDistance = fog_spherical_distance(viewPosition.xyz);
-    cylindricalVertexDistance = fog_cylindrical_distance(viewPosition.xyz);
-    float shade = Normal.y < -0.5 ? 0.5 : (Normal.y > 0.5 ? 1.0 : (abs(Normal.x) > 0.5 ? 0.6 : 0.8));
-    vertexColor = vec4(Color.rgb * shade, Color.a);
-    worldHorizontalPosition = Position.xz;
-    if (abs(Normal.x) > 0.5) {
-        tileCoord = vec2(Position.z, -Position.y);
-    } else if (abs(Normal.y) > 0.5) {
-        tileCoord = Position.xz;
-    } else {
-        tileCoord = vec2(Position.x, -Position.y);
-    }
-    spriteMin = vec2(UV1) / 32767.0;
-    spriteMax = vec2(UV2) / 32767.0;
+    vec2 corner = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+
+    // The projection uniform also contains the camera's hurt and bob transforms.
+    mat4 unproject = inverse(ProjMat * ViewRotation);
+    vec4 center = unproject * vec4(0.0, 0.0, -1.0, 0.0);
+    vec4 nearPoint = unproject * vec4(gl_Position.xy, Settings.y - 1.0, 1.0);
+    vec3 offset = center.xyz / center.w;
+    rayOrigin = Eye.xyz + offset;
+    nearVector = nearPoint.xyz / nearPoint.w - offset;
 }

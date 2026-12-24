@@ -32,7 +32,6 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
-import org.jetbrains.annotations.Nullable;
 
 public final class PedestalBlock extends BaseEntityBlock implements SimpleWaterloggedBlock {
     public static final MapCodec<PedestalBlock> CODEC = simpleCodec(PedestalBlock::new);
@@ -109,7 +108,7 @@ public final class PedestalBlock extends BaseEntityBlock implements SimpleWaterl
     }
 
     @Override
-    public @Nullable BlockState getStateForPlacement(BlockPlaceContext context) {
+    public BlockState getStateForPlacement(BlockPlaceContext context) {
         return defaultBlockState()
                 .setValue(
                         WATERLOGGED,
@@ -147,7 +146,7 @@ public final class PedestalBlock extends BaseEntityBlock implements SimpleWaterl
     }
 
     @Override
-    public @Nullable BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
         return MiaBlockEntityTypes.PEDESTAL.create(pos, state);
     }
 }

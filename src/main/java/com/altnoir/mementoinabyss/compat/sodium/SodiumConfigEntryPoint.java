@@ -48,17 +48,7 @@ public final class SodiumConfigEntryPoint implements ConfigEntryPoint {
                                         32,
                                         16,
                                         128,
-                                        units("chunks")))
-                        .addOption(
-                                integerOption(
-                                        builder,
-                                        "cross_dimension_lod_capture_queue_limit",
-                                        "crossDimensionLodCaptureQueueLimit",
-                                        config.crossDimensionLodCaptureQueueLimit,
-                                        1024,
-                                        64,
-                                        16384,
-                                        units("entries")));
+                                        units("chunks")));
 
         builder.registerOwnModOptions()
                 .addPage(

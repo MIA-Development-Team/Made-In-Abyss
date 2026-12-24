@@ -218,7 +218,8 @@ public record OverworldAbyssHole(
             for (int i = 0; i < output.length; i++) {
                 var context = provider.forIndex(i);
                 double distance = shape.distance(context.blockX(), context.blockZ());
-                if (!shape.affects(context.blockX(), context.blockZ())) output[i] = original[i];
+                if (original != null && !shape.affects(context.blockX(), context.blockZ()))
+                    output[i] = original[i];
                 else if (distance <= shape.radius()) output[i] = -1;
                 else if (!roughWall && distance < 2.0 * shape.radius())
                     output[i] = Math.min(output[i], (distance - shape.radius() - 2) / 16.0);

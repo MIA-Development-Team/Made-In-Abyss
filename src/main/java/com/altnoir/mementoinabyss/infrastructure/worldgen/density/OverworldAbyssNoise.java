@@ -1,6 +1,8 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 
 import com.mojang.serialization.Codec;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -13,7 +15,11 @@ public final class OverworldAbyssNoise implements DensityFunction.SimpleFunction
                     Codec.LONG
                             .fieldOf("seed")
                             .xmap(OverworldAbyssNoise::new, OverworldAbyssNoise::seed));
+
+    @Getter
+    @Accessors(fluent = true)
     private final long seed;
+
     private final NormalNoise noise;
 
     public OverworldAbyssNoise(long seed) {
@@ -21,10 +27,6 @@ public final class OverworldAbyssNoise implements DensityFunction.SimpleFunction
         noise =
                 NormalNoise.create(
                         RandomSource.create(seed ^ 0x6A09E667F3BCC909L), -4, 1.0, 0.5, 0.25);
-    }
-
-    public long seed() {
-        return seed;
     }
 
     @Override

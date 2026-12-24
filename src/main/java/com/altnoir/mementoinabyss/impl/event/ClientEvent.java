@@ -22,10 +22,9 @@ import com.altnoir.mementoinabyss.content.whistle.client.WhistleComboOverlay;
 import com.altnoir.mementoinabyss.content.whistle.client.WhistleKeyMappings;
 import com.altnoir.mementoinabyss.content.whistle.client.WhistleWorkbenchScreen;
 import com.altnoir.mementoinabyss.impl.lod.client.CrossDimensionLodDebugEntry;
-import com.altnoir.mementoinabyss.impl.lod.client.CrossDimensionLodRenderTypes;
 import com.altnoir.mementoinabyss.impl.lod.client.CrossDimensionLodRenderer;
+import com.altnoir.mementoinabyss.impl.lod.client.LodRaycaster;
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodCacheOfferPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodDebugPayload;
 import com.altnoir.mementoinabyss.impl.rope.minecraft.RopeClimbing;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaDimensions;
@@ -103,7 +102,7 @@ public final class ClientEvent {
 
     @SubscribeEvent
     public static void registerRenderPipelines(RegisterRenderPipelinesEvent event) {
-        CrossDimensionLodRenderTypes.registerPipelines(event);
+        LodRaycaster.registerPipeline(event);
         EnvironmentCubeSkyboxRenderer.registerPipeline(event);
         CaveExplorerBeaconRenderTypes.registerPipelines(event);
     }
@@ -117,7 +116,7 @@ public final class ClientEvent {
 
     @SubscribeEvent
     public static void renderCrossDimensionLod(RenderLevelStageEvent.AfterOpaqueBlocks event) {
-        CrossDimensionLodRenderer.renderPersistent(event);
+        CrossDimensionLodRenderer.render(event);
     }
 
     @SubscribeEvent
@@ -154,9 +153,6 @@ public final class ClientEvent {
 
     @SubscribeEvent
     public static void registerPayloadHandlers(RegisterClientPayloadHandlersEvent event) {
-        event.register(
-                CrossDimensionLodCacheOfferPayload.TYPE,
-                (payload, context) -> CrossDimensionLodRenderer.accept(payload));
         event.register(
                 CrossDimensionLodBatchPayload.TYPE,
                 (payload, context) -> CrossDimensionLodRenderer.accept(payload));

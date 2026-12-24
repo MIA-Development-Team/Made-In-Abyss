@@ -2,6 +2,8 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 
 import java.util.IdentityHashMap;
 import java.util.Map;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 
@@ -16,7 +18,10 @@ public final class DensityGraphNode implements DensityFunction {
                             .fieldOf("argument")
                             .xmap(DensityGraphNode::new, DensityGraphNode::argument));
 
+    @Getter
+    @Accessors(fluent = true)
     private final DensityFunction argument;
+
     private final int hash;
     private final double min, max;
 
@@ -25,10 +30,6 @@ public final class DensityGraphNode implements DensityFunction {
         this.hash = 31 * DensityGraphNode.class.hashCode() + argument.hashCode();
         this.min = argument.minValue();
         this.max = argument.maxValue();
-    }
-
-    public DensityFunction argument() {
-        return argument;
     }
 
     @Override

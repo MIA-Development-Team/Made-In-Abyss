@@ -35,11 +35,11 @@ public final class HeatType {
 
     @SuppressWarnings("unchecked")
     public static Registry<HeatType> registry() {
-        var registry = BuiltInRegistries.REGISTRY.getValue(REGISTRY_KEY.identifier());
-        if (registry == null) {
-            throw new IllegalStateException("Heat type registry is not ready");
-        }
-        return (Registry<HeatType>) registry;
+        return (Registry<HeatType>)
+                BuiltInRegistries.REGISTRY
+                        .getOptional(REGISTRY_KEY.identifier())
+                        .orElseThrow(
+                                () -> new IllegalStateException("Heat type registry is not ready"));
     }
 
     public String getDescriptionId() {

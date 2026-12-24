@@ -22,14 +22,14 @@ config="${mod_id}.mixins.json"
 [[dependencies.${mod_id}]]
     modId="abysslib_reginth"
     type="required"
-    versionRange="[2.0.0-dev,3)"
+    versionRange="[2,3)"
     ordering="AFTER"
     side="BOTH"
 
 [[dependencies.${mod_id}]]
     modId="abysslib_atlas"
     type="required"
-    versionRange="[2.0.0-dev,3)"
+    versionRange="[2,3)"
     ordering="AFTER"
     side="BOTH"
 
@@ -67,9 +67,6 @@ config="${mod_id}.mixins.json"
     versionRange="${recall_version_range}"
     ordering="AFTER"
     side="BOTH"
-
-#[features.${mod_id}]
-#openGLVersion="[3.2,)"
 
 [[dependencies.${mod_id}]]
     modId="simplebedrockmodel"

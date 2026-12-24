@@ -14,6 +14,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
@@ -39,15 +41,13 @@ public final class Layer2LandmarkPlacement extends StructurePlacement {
     private static final Cache<Layer2Runtime.State, Cache<AnchorKey, Optional<ChunkPos>>> ANCHORS =
             CacheBuilder.newBuilder().weakKeys().maximumSize(16).build();
 
+    @Getter
+    @Accessors(fluent = true)
     private final boolean primary;
 
     public Layer2LandmarkPlacement(boolean primary, int salt) {
         super(Vec3i.ZERO, FrequencyReductionMethod.DEFAULT, 1, salt, Optional.empty());
         this.primary = primary;
-    }
-
-    public boolean primary() {
-        return primary;
     }
 
     public int placementSalt() {

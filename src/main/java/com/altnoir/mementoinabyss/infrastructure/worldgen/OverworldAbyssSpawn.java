@@ -16,6 +16,7 @@ import net.minecraft.world.level.storage.LevelData;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
+import org.jspecify.annotations.Nullable;
 
 @EventBusSubscriber(modid = MementoInAbyss.ID)
 public final class OverworldAbyssSpawn {
@@ -102,7 +103,7 @@ public final class OverworldAbyssSpawn {
     }
 
     /** The bounded ring search, starting past the carved slope so every step is dry land. */
-    private static BlockPos search(ServerLevel level, OverworldAbyssShape shape) {
+    private static @Nullable BlockPos search(ServerLevel level, OverworldAbyssShape shape) {
         double start = firstRing(shape);
         double startAngle = spawnAngle(shape);
         for (int ring = 0; ring < RINGS; ring++) {
@@ -134,7 +135,7 @@ public final class OverworldAbyssSpawn {
      * at all, which means the world is water everywhere around the abyss; the center of the last ring
      * is at least dry ground in that case because the outer slope there is above the sea.
      */
-    private static BlockPos fallback(ServerLevel level, OverworldAbyssShape shape) {
+    private static @Nullable BlockPos fallback(ServerLevel level, OverworldAbyssShape shape) {
         double distance = Math.max(firstRing(shape), 4.0 * shape.radius() + FALLBACK_CLEARANCE);
         double startAngle = spawnAngle(shape);
         for (int i = 0; i < 4; i++) {

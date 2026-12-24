@@ -18,6 +18,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.FeaturePlaceContext;
+import org.jspecify.annotations.Nullable;
 
 public final class SlabRuinsFeature extends Feature<SlabRuinsConfiguration> {
     public SlabRuinsFeature(Codec<SlabRuinsConfiguration> codec) {
@@ -131,7 +132,7 @@ public final class SlabRuinsFeature extends Feature<SlabRuinsConfiguration> {
         return true;
     }
 
-    private static BlockPos findFloor(WorldGenLevel level, BlockPos start) {
+    private static @Nullable BlockPos findFloor(WorldGenLevel level, BlockPos start) {
         BlockPos.MutableBlockPos cursor = start.mutable();
         int minimumY = level.getMinY() + 5;
         while (cursor.getY() > minimumY) {

@@ -3,6 +3,8 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.lighting;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.function.ToDoubleFunction;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.util.Mth;
@@ -10,6 +12,7 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.phys.Vec3;
 
+@Accessors(fluent = true)
 public final class BiomeFloatSampler {
     private static final int GRID_SIZE = 8;
     private final Map<Biome, Float> values = new IdentityHashMap<>();
@@ -18,8 +21,8 @@ public final class BiomeFloatSampler {
     private int cellX = Integer.MIN_VALUE;
     private int cellY;
     private int cellZ;
-    private float weight;
-    private float weightedValue;
+    @Getter private float weight;
+    @Getter private float weightedValue;
 
     public BiomeFloatSampler(
             ToDoubleFunction<Holder<Biome>> valueFunction,
@@ -75,13 +78,5 @@ public final class BiomeFloatSampler {
             weightedValue += w * corners[corner];
         }
         weight = Mth.clamp(weight, 0.0F, 1.0F);
-    }
-
-    public float weight() {
-        return weight;
-    }
-
-    public float weightedValue() {
-        return weightedValue;
     }
 }

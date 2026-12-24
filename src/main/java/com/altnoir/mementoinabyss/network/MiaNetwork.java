@@ -1,7 +1,6 @@
 package com.altnoir.mementoinabyss.network;
 
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodBatchPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodCacheOfferPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodControlPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodDebugPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.CrossDimensionLodReceiptPayload;
@@ -10,14 +9,11 @@ import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
 /** Registers all common network payload codecs in one place. */
 public final class MiaNetwork {
-    private static final String PROTOCOL_VERSION = "14";
+    private static final String PROTOCOL_VERSION = "19";
 
     public static void register(RegisterPayloadHandlersEvent event) {
         var registrar = event.registrar(PROTOCOL_VERSION);
         registrar.playToClient(CompassTargetPayload.TYPE, CompassTargetPayload.STREAM_CODEC);
-        registrar.playToClient(
-                CrossDimensionLodCacheOfferPayload.TYPE,
-                CrossDimensionLodCacheOfferPayload.STREAM_CODEC);
         registrar.playToClient(
                 CrossDimensionLodBatchPayload.TYPE, CrossDimensionLodBatchPayload.STREAM_CODEC);
         registrar.playToClient(

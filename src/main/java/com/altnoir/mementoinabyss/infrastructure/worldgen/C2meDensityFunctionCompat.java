@@ -36,8 +36,7 @@ public final class C2meDensityFunctionCompat {
 
     private static void warnOnce(String message, Exception cause) {
         if (!LOOKUP_WARNING_LOGGED.compareAndSet(false, true)) return;
-        if (cause == null) MementoInAbyss.LOGGER.warn(message);
-        else MementoInAbyss.LOGGER.warn(message, cause);
+        MementoInAbyss.LOGGER.warn(message, cause);
     }
 
     private C2meDensityFunctionCompat() {}

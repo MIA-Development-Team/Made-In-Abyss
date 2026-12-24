@@ -145,12 +145,16 @@ public final class MiaBiomes {
         context.register(GREAT_FAULT, createGreatFault(context, false));
     }
 
+    private static BiomeGenerationSettings.Builder generationBuilder(
+            BootstrapContext<Biome> context) {
+        var carvers = context.lookup(Registries.CONFIGURED_CARVER);
+        return new BiomeGenerationSettings.Builder(
+                context.lookup(Registries.PLACED_FEATURE), carvers);
+    }
+
     private static Biome create(
             BootstrapContext<Biome> context, ResourceKey<Biome> biome, boolean overworld) {
-        BiomeGenerationSettings.Builder generationBuilder =
-                new BiomeGenerationSettings.Builder(
-                        context.lookup(Registries.PLACED_FEATURE),
-                        context.lookup(Registries.CONFIGURED_CARVER));
+        BiomeGenerationSettings.Builder generationBuilder = generationBuilder(context);
         if (overworld) {
             generationBuilder
                     .addCarver(Carvers.CAVE)
@@ -454,10 +458,7 @@ public final class MiaBiomes {
     }
 
     private static Biome createGreatFault(BootstrapContext<Biome> context, boolean inside) {
-        BiomeGenerationSettings.Builder generationBuilder =
-                new BiomeGenerationSettings.Builder(
-                        context.lookup(Registries.PLACED_FEATURE),
-                        context.lookup(Registries.CONFIGURED_CARVER));
+        BiomeGenerationSettings.Builder generationBuilder = generationBuilder(context);
         if (!inside) {
             generationBuilder.addFeature(
                     GenerationStep.Decoration.LOCAL_MODIFICATIONS,

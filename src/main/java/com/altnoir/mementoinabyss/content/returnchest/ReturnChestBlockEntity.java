@@ -1,7 +1,11 @@
 package com.altnoir.mementoinabyss.content.returnchest;
 
 import com.altnoir.mementoinabyss.content.returnchest.client.ReturnChestAmbience;
+import java.util.Objects;
 import java.util.UUID;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.server.level.ServerLevel;
@@ -19,6 +23,9 @@ public final class ReturnChestBlockEntity extends BlockEntity {
     private final ReturnChestItemAccess itemAccess = new ReturnChestItemAccess(this);
     private @Nullable BlockPos center;
     private @Nullable UUID structure;
+
+    @Getter(AccessLevel.PACKAGE)
+    @Accessors(fluent = true)
     private int connection;
 
     public ReturnChestBlockEntity(BlockEntityType<?> type, BlockPos pos, BlockState state) {
@@ -32,7 +39,7 @@ public final class ReturnChestBlockEntity extends BlockEntity {
     }
 
     boolean belongsTo(BlockPos center, UUID structure) {
-        return center.equals(this.center) && structure.equals(this.structure);
+        return Objects.equals(center, this.center) && structure.equals(this.structure);
     }
 
     boolean matchesStructure(UUID structure) {
@@ -60,10 +67,6 @@ public final class ReturnChestBlockEntity extends BlockEntity {
             }
         }
         return core;
-    }
-
-    int connection() {
-        return connection;
     }
 
     public WorldlyContainer itemAccess() {
@@ -100,6 +103,7 @@ public final class ReturnChestBlockEntity extends BlockEntity {
     }
 
     void closeMenus(ServerLevel level) {
+        if (structure == null) return;
         for (ServerPlayer viewer : level.players()) {
             if (viewer.containerMenu instanceof ReturnChestMenu menu
                     && menu.isFor(getBlockPos(), structure)) {

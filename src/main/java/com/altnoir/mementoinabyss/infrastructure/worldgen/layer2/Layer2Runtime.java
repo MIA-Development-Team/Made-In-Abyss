@@ -17,6 +17,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.biome.BiomeSource;
@@ -40,28 +42,20 @@ public final class Layer2Runtime {
     public static void install(ServerLevel level, ChunkGenerator generator, RandomState random) {
         if (!level.dimension().equals(MiaDimensions.THE_ABYSS_LEVEL) || STATES.containsKey(random))
             return;
-        Layer2Layout[] found = new Layer2Layout[1];
         var router = C2meDensityFunctionCompat.originalRouter(random.router());
-        router.finalDensity()
-                .mapAll(
-                        f -> {
-                            if (f instanceof Layer2Layout l) found[0] = l;
-                            return f;
-                        });
-        if (found[0] == null) return;
-        if (!found[0].bound()) {
+        var initial = findLayout(router);
+        if (initial == null) return;
+        Layer2Layout layout;
+        if (!initial.bound()) {
             // C2ME retains a source router from before the normal world-seed binding visitor.
             router = AbyssSeamRuntime.bindRouter(router, level.getSeed());
             ((RandomStateAccessor) (Object) random).mia$setRouter(router);
-            router.finalDensity()
-                    .mapAll(
-                            f -> {
-                                if (f instanceof Layer2Layout l) found[0] = l;
-                                return f;
-                            });
+            layout = findLayout(router);
+            if (layout == null || !layout.bound())
+                throw new IllegalStateException("Unbound layer 2 layout");
+        } else {
+            layout = initial;
         }
-        var layout = found[0];
-        if (!layout.bound()) throw new IllegalStateException("Unbound layer 2 layout");
         if (generator.getBiomeSource() instanceof TheAbyssBiomeSource configured)
             setBiomeSource(
                     generator,
@@ -110,6 +104,17 @@ public final class Layer2Runtime {
                 new TheAbyssGeneratorSetupEvent(level, generator, random, STATES.get(random)));
     }
 
+    private static @Nullable Layer2Layout findLayout(NoiseRouter router) {
+        Layer2Layout[] found = new Layer2Layout[1];
+        router.finalDensity()
+                .mapAll(
+                        f -> {
+                            if (f instanceof Layer2Layout layout) found[0] = layout;
+                            return f;
+                        });
+        return found[0];
+    }
+
     public static void setBiomeSource(ChunkGenerator generator, BiomeSource source) {
         var access = (ChunkGeneratorAccessor) (Object) generator;
         access.mia$setBiomeSource(source);
@@ -134,7 +139,11 @@ public final class Layer2Runtime {
                         DimensionType.MAX_Y * 2,
                         DimensionType.MIN_Y * 2,
                         DimensionType.MAX_Y * 2);
+
+        @Getter
+        @Accessors(fluent = true)
         private final Layer2Layout layout;
+
         private final @Nullable Layer2BiomeSampler biomes;
         private final DensityFunction surfaceBase, roofBase, support;
         private final Aquifer.FluidStatus water, empty;
@@ -162,10 +171,6 @@ public final class Layer2Runtime {
             double waterOpening = layout.openingRadius() + 64;
             this.waterOpeningSquared = waterOpening * waterOpening;
             this.openingSquared = layout.openingRadius() * layout.openingRadius();
-        }
-
-        public Layer2Layout layout() {
-            return layout;
         }
 
         public Layer2BiomeSelection biomeSelection(int x, int z) {

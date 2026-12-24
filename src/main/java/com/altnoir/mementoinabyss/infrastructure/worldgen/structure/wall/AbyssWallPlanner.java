@@ -21,6 +21,7 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
+import org.jspecify.annotations.Nullable;
 
 public final class AbyssWallPlanner {
     private static final int EMBED_SALT = 0x57414C4C;
@@ -150,7 +151,7 @@ public final class AbyssWallPlanner {
                 });
     }
 
-    public static AbyssWallCandidate candidateForChunk(
+    public static @Nullable AbyssWallCandidate candidateForChunk(
             long seed, RandomState randomState, AbyssWallPlanConfig config, ChunkPos chunkPos) {
         return cachedPlanFor(seed, randomState, config).byChunk().get(chunkPos);
     }

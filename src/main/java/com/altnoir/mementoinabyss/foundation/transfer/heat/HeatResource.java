@@ -4,6 +4,7 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.DataResult;
 import java.util.Objects;
 import java.util.Optional;
+import lombok.Getter;
 import net.minecraft.core.Holder;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.ByteBufCodecs;
@@ -44,16 +45,18 @@ public final class HeatResource implements RegisteredResource<HeatType> {
                     .xmap(
                             optional -> optional.orElse(EMPTY),
                             resource ->
-                                    resource.isEmpty() ? Optional.empty() : Optional.of(resource));
+                                    resource == null || resource.isEmpty()
+                                            ? Optional.empty()
+                                            : Optional.of(resource));
 
     public static final StreamCodec<RegistryFriendlyByteBuf, HeatResource> STREAM_CODEC =
             ByteBufCodecs.holderRegistry(HeatType.REGISTRY_KEY)
                     .map(HeatResource::of, HeatResource::typeHolder);
 
-    private final HeatType type;
+    @Getter private final HeatType heatType;
 
     private HeatResource(HeatType type) {
-        this.type = type;
+        this.heatType = type;
     }
 
     public static HeatResource of(HeatType type) {
@@ -69,21 +72,17 @@ public final class HeatResource implements RegisteredResource<HeatType> {
 
     @Override
     public HeatType value() {
-        return type;
-    }
-
-    public HeatType getHeatType() {
-        return type;
+        return heatType;
     }
 
     @Override
     public Holder<HeatType> typeHolder() {
-        return HeatType.registry().wrapAsHolder(type);
+        return HeatType.registry().wrapAsHolder(heatType);
     }
 
     @Override
     public boolean isEmpty() {
-        return type.isEmpty();
+        return heatType.isEmpty();
     }
 
     public HeatStack toStack(int amount) {
@@ -99,17 +98,17 @@ public final class HeatResource implements RegisteredResource<HeatType> {
         if (this == obj) {
             return true;
         }
-        return obj instanceof HeatResource other && type == other.type;
+        return obj instanceof HeatResource other && heatType == other.heatType;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hashCode(type);
+        return Objects.hashCode(heatType);
     }
 
     @Override
     public String toString() {
-        var id = HeatType.registry().getKey(type);
+        var id = HeatType.registry().getKey(heatType);
         return id != null ? id.toString() : "mementoinabyss:empty";
     }
 }

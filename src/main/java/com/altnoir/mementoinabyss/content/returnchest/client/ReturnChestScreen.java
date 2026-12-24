@@ -109,7 +109,7 @@ public final class ReturnChestScreen extends AbstractContainerScreen<ReturnChest
 
     @Override
     protected void renderSlotContents(
-            GuiGraphicsExtractor graphics, ItemStack stack, Slot slot, String countText) {
+            GuiGraphicsExtractor graphics, ItemStack stack, Slot slot, @Nullable String countText) {
         super.renderSlotContents(
                 graphics,
                 stack,
@@ -141,7 +141,8 @@ public final class ReturnChestScreen extends AbstractContainerScreen<ReturnChest
 
     private void scrollTo(int row) {
         int clamped = Mth.clamp(row, 0, menu.maxRow());
-        if (clamped == menu.scrollRow()) return;
+        if (clamped == menu.scrollRow() || minecraft.player == null || minecraft.gameMode == null)
+            return;
         if (menu.clickMenuButton(minecraft.player, clamped)) {
             minecraft.gameMode.handleInventoryButtonClick(menu.containerId, clamped);
         }

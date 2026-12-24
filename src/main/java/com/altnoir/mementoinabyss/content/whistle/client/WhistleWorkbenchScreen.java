@@ -144,8 +144,7 @@ public final class WhistleWorkbenchScreen extends AbstractContainerScreen<Whistl
             GuiGraphicsExtractor graphics, WhistleGrid grid, int mouseX, int mouseY) {
         ItemStack held = menu.heldFragment();
         Optional<GridCell> hovered = hoveredCell(mouseX, mouseY);
-        if (grid == null
-                || held.isEmpty()
+        if (held.isEmpty()
                 || hovered.isEmpty()
                 || !(held.getItem() instanceof WhistleFragmentItem<?> fragment)) {
             return;

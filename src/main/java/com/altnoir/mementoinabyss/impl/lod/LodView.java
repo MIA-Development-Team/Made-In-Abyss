@@ -1,13 +1,14 @@
-package com.altnoir.mementoinabyss.impl.lod.server;
+package com.altnoir.mementoinabyss.impl.lod;
 
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /** Immutable camera-relative side planes plus screen scale. Independent of Minecraft/world access. */
-public record MiaLodView(double x, double y, double z, double pixelScale, List<Plane> planes) {
-    public static final double TARGET_CELL_PIXELS = 12;
+public record LodView(double x, double y, double z, double pixelScale, List<Plane> planes) {
+    public static final double TARGET_CELL_PIXELS = 4;
     public static final double GUARD_BLOCKS = 48;
 
-    public MiaLodView {
+    public LodView {
         if (!Double.isFinite(x)
                 || !Double.isFinite(y)
                 || !Double.isFinite(z)
@@ -17,7 +18,6 @@ public record MiaLodView(double x, double y, double z, double pixelScale, List<P
                 || !Double.isFinite(pixelScale)
                 || pixelScale < 1
                 || pixelScale > 16384
-                || planes == null
                 || planes.size() != 4) throw new IllegalArgumentException("Invalid LOD camera");
         planes = List.copyOf(planes);
     }
@@ -65,24 +65,25 @@ public record MiaLodView(double x, double y, double z, double pixelScale, List<P
         return visible(minX, minY, minZ, maxX, maxY, maxZ, GUARD_BLOCKS) ? 1 : 2;
     }
 
-    /** Coarsest acceptable cell size; hysteresis prevents alternating levels near a boundary. */
-    public int cellSize(double distanceSquared, int previous) {
-        double scale = pixelScale / Math.max(1, Math.sqrt(distanceSquared));
-        int desired =
-                16 * scale <= TARGET_CELL_PIXELS ? 16 : 4 * scale <= TARGET_CELL_PIXELS ? 4 : 1;
-        if (previous != 1 && previous != 4 && previous != 16) return desired;
-        if (desired < previous && previous * scale <= TARGET_CELL_PIXELS * 1.15) return previous;
-        if (desired > previous && desired * scale > TARGET_CELL_PIXELS * .85) return previous;
-        return desired;
+    /** Conservative bounds for a whole source dimension, before copying the scene depth. */
+    public boolean seesLayer(int minY, int maxY, int radius) {
+        double dy = Math.max(0, Math.max(minY - y, y - maxY));
+        if (dy >= radius) return false;
+        double r = Math.sqrt((double) radius * radius - dy * dy);
+        return visible(x - r, minY, z - r, x + r, maxY, z + r, GUARD_BLOCKS);
     }
 
-    public double priority(
-            double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
-        return band(minX, minY, minZ, maxX, maxY, maxZ) * 1e12
-                + distanceSquared(minX, minY, minZ, maxX, maxY, maxZ);
+    /** Request detail before the GPU needs it. Release it later to avoid network churn. */
+    public int requestedCell(double distanceSquared, int previous) {
+        double distance = Math.max(0, Math.sqrt(distanceSquared) - GUARD_BLOCKS);
+        double limit = distance * TARGET_CELL_PIXELS / pixelScale;
+        int cell = 16;
+        while (cell > 1 && cell > limit) cell >>= 1;
+        if (previous != 0 && cell > previous && cell > limit * .85) cell >>= 1;
+        return cell;
     }
 
-    public boolean materiallyDifferent(MiaLodView other) {
+    public boolean materiallyDifferent(@Nullable LodView other) {
         if (other == null
                 || squared(x - other.x, y - other.y, z - other.z) >= 4
                 || Math.abs(pixelScale - other.pixelScale) > pixelScale * .03) return true;

@@ -105,11 +105,10 @@ public record OverworldAbyssTerrain(
         // Preserve bulk behavior of wrapped vanilla graph nodes such as CacheOnce.
         if (needsInput) input.fillArray(output, provider);
 
-        double[] baseNoiseValues = needsBaseNoise ? new double[size] : null;
-        if (needsBaseNoise) {
-            ContextProvider baseNoiseProvider = finalBlend ? provider : atTargetHeight(provider);
-            baseNoise.fillArray(baseNoiseValues, baseNoiseProvider);
-        }
+        if (!needsBaseNoise) return;
+        double[] baseNoiseValues = new double[size];
+        ContextProvider baseNoiseProvider = finalBlend ? provider : atTargetHeight(provider);
+        baseNoise.fillArray(baseNoiseValues, baseNoiseProvider);
 
         double scale = 1.0;
         if (finalBlend) {

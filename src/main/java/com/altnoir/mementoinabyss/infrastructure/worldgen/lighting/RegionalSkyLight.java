@@ -45,6 +45,8 @@ public final class RegionalSkyLight {
     }
 
     public static @Nullable Region resolve(LightChunkGetter chunkSource) {
+        if (chunkSource instanceof RegionalSkyLightStorage storage)
+            return storage.mia$getSkyLightRegion();
         if (!(chunkSource.getLevel() instanceof Level level)) {
             return null;
         }
@@ -119,9 +121,6 @@ public final class RegionalSkyLight {
             return maxSkyLight(blockX, blockZ) > 0;
         }
 
-        /** Compact representation consumed by cross-dimension LOD shaders. */
-        RenderMask renderMask();
-
         /**
          * Called for coarse rejection before vanilla allocates or populates sky-light data.
          */
@@ -175,11 +174,6 @@ public final class RegionalSkyLight {
         }
 
         @Override
-        public RenderMask renderMask() {
-            return new RenderMask(centerX, centerZ, (float) radius, (float) fadeDistance);
-        }
-
-        @Override
         public boolean intersectsChunk(int chunkX, int chunkZ) {
             int minX = chunkX << 4;
             int minZ = chunkZ << 4;
@@ -204,8 +198,6 @@ public final class RegionalSkyLight {
             return (double) farthestX * farthestX + (double) farthestZ * farthestZ <= radiusSquared;
         }
     }
-
-    public record RenderMask(float centerX, float centerZ, float radius, float fadeDistance) {}
 
     private RegionalSkyLight() {}
 }

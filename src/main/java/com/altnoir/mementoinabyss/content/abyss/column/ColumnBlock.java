@@ -53,7 +53,7 @@ public final class ColumnBlock extends Block {
     }
 
     @Override
-    public @Nullable BlockState getStateForPlacement(BlockPlaceContext context) {
+    public BlockState getStateForPlacement(BlockPlaceContext context) {
         return defaultBlockState()
                 .setValue(COLUMN, getColumnSide(context.getLevel(), context.getClickedPos()));
     }

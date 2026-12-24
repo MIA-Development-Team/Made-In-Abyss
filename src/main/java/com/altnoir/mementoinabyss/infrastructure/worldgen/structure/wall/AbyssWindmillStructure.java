@@ -9,6 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.resources.Identifier;
@@ -25,6 +28,8 @@ import net.minecraft.world.level.levelgen.structure.pools.StructureTemplatePool;
 import net.minecraft.world.level.levelgen.structure.templatesystem.LiquidSettings;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate;
 
+@Getter(AccessLevel.PRIVATE)
+@Accessors(fluent = true)
 public final class AbyssWindmillStructure extends Structure {
     public static final MapCodec<AbyssWindmillStructure> CODEC =
             RecordCodecBuilder.mapCodec(
@@ -62,22 +67,6 @@ public final class AbyssWindmillStructure extends Structure {
         this.tiltPool = tiltPool;
         this.anchorName = anchorName;
         this.plan = plan;
-    }
-
-    private Holder<StructureTemplatePool> straightPool() {
-        return this.straightPool;
-    }
-
-    private Holder<StructureTemplatePool> tiltPool() {
-        return this.tiltPool;
-    }
-
-    private Identifier anchorName() {
-        return this.anchorName;
-    }
-
-    private AbyssWallPlanConfig plan() {
-        return this.plan;
     }
 
     @Override

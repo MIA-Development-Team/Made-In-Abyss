@@ -2,6 +2,8 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 
 import java.lang.ref.WeakReference;
 import java.util.LinkedHashMap;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.blending.Blender;
@@ -13,7 +15,11 @@ public final class OverworldAbyssSurface implements DensityFunction {
                     DensityFunction.HOLDER_HELPER_CODEC
                             .fieldOf("input")
                             .xmap(OverworldAbyssSurface::new, OverworldAbyssSurface::input));
+
+    @Getter
+    @Accessors(fluent = true)
     private final DensityFunction input;
+
     private final int hash;
     private final ThreadLocal<Columns> cache = ThreadLocal.withInitial(Columns::new);
     private final ThreadLocal<Mapping> mapped = new ThreadLocal<>();
@@ -21,10 +27,6 @@ public final class OverworldAbyssSurface implements DensityFunction {
     public OverworldAbyssSurface(DensityFunction input) {
         this.input = input;
         this.hash = input.hashCode();
-    }
-
-    public DensityFunction input() {
-        return input;
     }
 
     @Override

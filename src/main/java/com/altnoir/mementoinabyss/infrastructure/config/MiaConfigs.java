@@ -41,8 +41,6 @@ public class MiaConfigs extends Config {
 
         public ConfigGroup crossDimensionLodGroup = new ConfigGroup("cross_dimension_lod");
         public ValidatedBoolean crossDimensionLodEnabled = new ValidatedBoolean(true);
-        public ValidatedInt crossDimensionLodCaptureQueueLimit =
-                new ValidatedInt(1024, 16384, 64, ValidatedInt.WidgetType.TEXTBOX);
 
         @ConfigGroup.Pop
         public ValidatedInt crossDimensionLodViewDistance =

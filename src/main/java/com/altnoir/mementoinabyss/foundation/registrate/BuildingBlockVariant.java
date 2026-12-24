@@ -5,6 +5,8 @@ import com.altnoir.abysslib.reginth.builders.BlockBuilder;
 import com.altnoir.abysslib.reginth.util.DataIngredient;
 import java.util.ArrayList;
 import java.util.function.BiFunction;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.data.recipes.RecipeCategory;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
@@ -274,7 +276,10 @@ public final class BuildingBlockVariant<B extends Block> {
                                                                     prov.has(family.base().get()))
                                                             .save(prov)));
 
+    @Getter
+    @Accessors(fluent = true)
     private final String suffix;
+
     private final boolean woodOnly;
     private final @Nullable TagGen.BlockAndItemTag tag;
     private final @Nullable TagGen.BlockAndItemTag woodenTag;
@@ -291,10 +296,6 @@ public final class BuildingBlockVariant<B extends Block> {
         this.tag = tag;
         this.woodenTag = woodenTag;
         this.factory = factory;
-    }
-
-    public String suffix() {
-        return suffix;
     }
 
     void validate(BuildingBlockFamily.Context context) {

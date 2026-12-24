@@ -1,9 +1,8 @@
-package com.altnoir.mementoinabyss.impl.lod.server;
+package com.altnoir.mementoinabyss.impl.lod;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.MiaHeight;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.OverworldAbyss;
-import com.altnoir.mementoinabyss.infrastructure.worldgen.density.HopperAbyssHole;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaDimensions;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaEnvironmentAttributes;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.VerticalBoundary;
@@ -15,8 +14,6 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.util.Mth;
 import net.minecraft.world.attribute.EnvironmentAttribute;
 import net.minecraft.world.attribute.EnvironmentAttributeMap;
 import net.minecraft.world.level.Level;
@@ -27,23 +24,29 @@ import org.jspecify.annotations.Nullable;
 /**
  * Resolves declared vertical views and the default overworld view into the Abyss below it.
  */
-public final class CrossDimensionLodLinks {
-    public static Optional<CrossDimensionLodLink> forTarget(Level viewer) {
+public record LodLink(
+        net.minecraft.resources.Identifier id,
+        ResourceKey<Level> source,
+        ResourceKey<Level> target,
+        MiaHeight sourceHeight,
+        DimensionType sourceType,
+        int displayYOffset) {
+    public static Optional<LodLink> forTarget(Level viewer) {
         return forTarget(viewer.registryAccess(), viewer.dimension(), viewer.dimensionType());
     }
 
-    static Optional<CrossDimensionLodLink> forTarget(
+    static Optional<LodLink> forTarget(
             RegistryAccess registries, ResourceKey<Level> target, DimensionType targetType) {
         return forTargets(registries, target, targetType).stream().findFirst();
     }
 
-    public static List<CrossDimensionLodLink> forTargets(Level viewer) {
+    public static List<LodLink> forTargets(Level viewer) {
         return forTargets(viewer.registryAccess(), viewer.dimension(), viewer.dimensionType());
     }
 
-    static List<CrossDimensionLodLink> forTargets(
+    static List<LodLink> forTargets(
             RegistryAccess registries, ResourceKey<Level> target, DimensionType targetType) {
-        List<CrossDimensionLodLink> links = new ArrayList<>();
+        List<LodLink> links = new ArrayList<>();
         EnvironmentAttributeMap attributes = targetType.attributes();
         if (attributes.contains(MiaEnvironmentAttributes.VERTICAL_BELOW)) {
             resolve(
@@ -109,38 +112,7 @@ public final class CrossDimensionLodLinks {
         return enabled && OverworldAbyss.withinConnectionRange(x, z, radius);
     }
 
-    public static List<CrossDimensionLodLink> fromSource(Level source) {
-        MinecraftServer server = source.getServer();
-        if (server == null) return List.of();
-        List<CrossDimensionLodLink> links = new ArrayList<>();
-        for (Level level : server.getAllLevels()) {
-            forTargets(level).stream()
-                    .filter(link -> link.source().equals(source.dimension()))
-                    .forEach(links::add);
-        }
-        return links;
-    }
-
-    public static List<CrossDimensionLodLink> all(MinecraftServer server) {
-        List<CrossDimensionLodLink> links = new ArrayList<>();
-        for (Level level : server.getAllLevels()) {
-            links.addAll(forTargets(level));
-        }
-        return links;
-    }
-
-    public static int radius(CrossDimensionLodLink link) {
-        return MementoInAbyss.CONFIGS.graphsSection.crossDimensionLodViewDistance.get() * 16;
-    }
-
-    /**
-     * Configured radius of the center-first lazy-generation area.
-     */
-    public static int centralGenerationRadius() {
-        return Mth.ceil(HopperAbyssHole.abyssRadius());
-    }
-
-    private static Optional<CrossDimensionLodLink> resolve(
+    private static Optional<LodLink> resolve(
             RegistryAccess registries,
             ResourceKey<Level> target,
             DimensionType targetType,
@@ -175,7 +147,7 @@ public final class CrossDimensionLodLinks {
                                             + "/"
                                             + target.identifier().getPath());
         return Optional.of(
-                new CrossDimensionLodLink(
+                new LodLink(
                         id,
                         boundary.dimension(),
                         target,
@@ -219,6 +191,4 @@ public final class CrossDimensionLodLinks {
                 .map(Holder.Reference::value)
                 .orElse(null);
     }
-
-    private CrossDimensionLodLinks() {}
 }

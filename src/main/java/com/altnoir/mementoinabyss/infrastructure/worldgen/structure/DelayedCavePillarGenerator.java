@@ -28,6 +28,7 @@ import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Places cave pillars after world generation. Chunk load only queues work: actual block access is
@@ -76,7 +77,7 @@ public final class DelayedCavePillarGenerator {
 
         PlacementTask active = ACTIVE.get(level);
         if (active != null) {
-            if (!allChunksFull(level, active.pillar.bounds())) {
+            if (!allChunksFull(level, active.bounds)) {
                 ACTIVE.remove(level, active);
                 PENDING.computeIfAbsent(level, ignored -> new PendingCandidates()).add(active.key);
                 return;
@@ -166,11 +167,12 @@ public final class DelayedCavePillarGenerator {
                         .toList();
         Cavity cavity = choices.get(random.nextInt(Math.min(3, choices.size())));
         Pillar pillar = createPillar(candidate, cavity, random);
-        if (intersectsCenter(pillar.bounds(), HopperAbyssHole.abyssRadius())) {
+        BoundingBox bounds = boundsOf(pillar);
+        if (intersectsCenter(bounds, HopperAbyssHole.abyssRadius())) {
             savedData.markProcessed(id);
             return Result.DONE;
         }
-        if (!allChunksFull(level, pillar.bounds())) return Result.RETRY;
+        if (!allChunksFull(level, bounds)) return Result.RETRY;
 
         if (pillar.mode().hasBothEndpoints()) {
             boolean floorSupported = hasEndpointSupport(level, pillar, false);
@@ -181,23 +183,25 @@ public final class DelayedCavePillarGenerator {
                     return Result.DONE;
                 }
                 pillar = toSinglePillar(pillar, ceilingSupported);
+                bounds = boundsOf(pillar);
             }
         } else if (!hasEndpointSupport(level, pillar, pillar.mode() == PillarMode.CEILING_SPIKE)) {
             savedData.markProcessed(id);
             return Result.DONE;
         }
 
-        if (intersectsCenter(pillar.bounds(), HopperAbyssHole.abyssRadius())) {
+        if (intersectsCenter(bounds, HopperAbyssHole.abyssRadius())) {
             savedData.markProcessed(id);
             return Result.DONE;
         }
-        if (!allChunksFull(level, pillar.bounds())) return Result.RETRY;
+        if (!allChunksFull(level, bounds)) return Result.RETRY;
 
-        if (!isLayer1(level, pillar.bounds())) {
+        if (!isLayer1(level, bounds)) {
             savedData.markProcessed(id);
             return Result.DONE;
         }
-        ACTIVE.put(level, createPlacementTask(level, key, candidate, pillar));
+        var positions = placementPositions(level, candidate, pillar, bounds);
+        ACTIVE.put(level, new PlacementTask(key, pillar, bounds, positions));
         return Result.STARTED;
     }
 
@@ -351,12 +355,11 @@ public final class DelayedCavePillarGenerator {
                         windX,
                         windZ,
                         windOriginY,
-                        mode,
-                        null);
+                        mode);
         if (mode == PillarMode.FLOOR_SPIKE || mode == PillarMode.CEILING_SPIKE) {
             pillar = toSinglePillar(pillar, mode == PillarMode.CEILING_SPIKE);
         }
-        return withBounds(pillar);
+        return pillar;
     }
 
     private static int maxConnectedHeight(int radius) {
@@ -368,25 +371,23 @@ public final class DelayedCavePillarGenerator {
         int height = singlePillarHeight(pillar, ceilingAnchor, availableHeight);
         int floor = ceilingAnchor ? pillar.ceiling() - height : pillar.floor();
         int ceiling = ceilingAnchor ? pillar.ceiling() : pillar.floor() + height;
-        return withBounds(
-                new Pillar(
-                        pillar.centerX(),
-                        pillar.centerZ(),
-                        floor,
-                        ceiling,
-                        pillar.radius(),
-                        pillar.upperScale(),
-                        pillar.lowerScale(),
-                        pillar.upperBluntness(),
-                        pillar.lowerBluntness(),
-                        pillar.windX(),
-                        pillar.windZ(),
-                        pillar.windOriginY(),
-                        ceilingAnchor ? PillarMode.CEILING_SPIKE : PillarMode.FLOOR_SPIKE,
-                        null));
+        return new Pillar(
+                pillar.centerX(),
+                pillar.centerZ(),
+                floor,
+                ceiling,
+                pillar.radius(),
+                pillar.upperScale(),
+                pillar.lowerScale(),
+                pillar.upperBluntness(),
+                pillar.lowerBluntness(),
+                pillar.windX(),
+                pillar.windZ(),
+                pillar.windOriginY(),
+                ceilingAnchor ? PillarMode.CEILING_SPIKE : PillarMode.FLOOR_SPIKE);
     }
 
-    private static Pillar withBounds(Pillar pillar) {
+    private static BoundingBox boundsOf(Pillar pillar) {
         int minY =
                 pillar.mode() == PillarMode.CEILING_SPIKE
                         ? pillar.floor()
@@ -399,29 +400,13 @@ public final class DelayedCavePillarGenerator {
         int floorZ = axisZ(pillar, minY);
         int ceilingX = axisX(pillar, maxY);
         int ceilingZ = axisZ(pillar, maxY);
-        BoundingBox bounds =
-                new BoundingBox(
-                        Math.min(floorX, ceilingX) - pillar.radius(),
-                        minY,
-                        Math.min(floorZ, ceilingZ) - pillar.radius(),
-                        Math.max(floorX, ceilingX) + pillar.radius(),
-                        maxY,
-                        Math.max(floorZ, ceilingZ) + pillar.radius());
-        return new Pillar(
-                pillar.centerX(),
-                pillar.centerZ(),
-                pillar.floor(),
-                pillar.ceiling(),
-                pillar.radius(),
-                pillar.upperScale(),
-                pillar.lowerScale(),
-                pillar.upperBluntness(),
-                pillar.lowerBluntness(),
-                pillar.windX(),
-                pillar.windZ(),
-                pillar.windOriginY(),
-                pillar.mode(),
-                bounds);
+        return new BoundingBox(
+                Math.min(floorX, ceilingX) - pillar.radius(),
+                minY,
+                Math.min(floorZ, ceilingZ) - pillar.radius(),
+                Math.max(floorX, ceilingX) + pillar.radius(),
+                maxY,
+                Math.max(floorZ, ceilingZ) + pillar.radius());
     }
 
     private static boolean hasEndpointSupport(ServerLevel level, Pillar pillar, boolean ceiling) {
@@ -473,24 +458,16 @@ public final class DelayedCavePillarGenerator {
         return Math.hypot(closestX, closestZ) < radius;
     }
 
-    private static LevelChunk fullChunk(ServerLevel level, int chunkX, int chunkZ) {
+    private static @Nullable LevelChunk fullChunk(ServerLevel level, int chunkX, int chunkZ) {
         LevelChunk chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
         return chunk != null && chunk.getFullStatus().isOrAfter(FullChunkStatus.FULL)
                 ? chunk
                 : null;
     }
 
-    private static PlacementTask createPlacementTask(
-            ServerLevel level, CandidateKey key, Candidate candidate, Pillar pillar) {
+    private static List<BlockPos> placementPositions(
+            ServerLevel level, Candidate candidate, Pillar pillar, BoundingBox bounds) {
         List<BlockPos> positions = new ArrayList<>();
-        int minY =
-                pillar.mode() == PillarMode.CEILING_SPIKE
-                        ? pillar.floor()
-                        : pillar.floor() - EMBED_DEPTH;
-        int maxY =
-                pillar.mode() == PillarMode.FLOOR_SPIKE
-                        ? pillar.ceiling()
-                        : pillar.ceiling() + EMBED_DEPTH;
         int[] disconnectedReaches =
                 pillar.mode() == PillarMode.DISCONNECTED ? disconnectedReaches(pillar) : null;
         int[][] floorTerrainDepths =
@@ -499,7 +476,7 @@ public final class DelayedCavePillarGenerator {
                         : null;
         int[][] ceilingTerrainDepths =
                 pillar.mode() != PillarMode.FLOOR_SPIKE ? terrainDepths(level, pillar, true) : null;
-        for (int y = minY; y <= maxY; y++) {
+        for (int y = bounds.minY(); y <= bounds.maxY(); y++) {
             int fromFloor = y - pillar.floor();
             int fromCeiling = pillar.ceiling() - y;
             boolean floorEmbedded =
@@ -570,7 +547,7 @@ public final class DelayedCavePillarGenerator {
                 }
             }
         }
-        return new PlacementTask(key, pillar, positions);
+        return positions;
     }
 
     private static int[][] terrainDepths(ServerLevel level, Pillar pillar, boolean ceiling) {
@@ -773,18 +750,20 @@ public final class DelayedCavePillarGenerator {
             double windX,
             double windZ,
             int windOriginY,
-            PillarMode mode,
-            BoundingBox bounds) {}
+            PillarMode mode) {}
 
     private static final class PlacementTask {
         private final CandidateKey key;
         private final Pillar pillar;
+        private final BoundingBox bounds;
         private final List<BlockPos> positions;
         private int index;
 
-        private PlacementTask(CandidateKey key, Pillar pillar, List<BlockPos> positions) {
+        private PlacementTask(
+                CandidateKey key, Pillar pillar, BoundingBox bounds, List<BlockPos> positions) {
             this.key = key;
             this.pillar = pillar;
+            this.bounds = bounds;
             this.positions = positions;
         }
     }

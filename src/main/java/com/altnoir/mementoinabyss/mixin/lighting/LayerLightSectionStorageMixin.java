@@ -23,7 +23,7 @@ public abstract class LayerLightSectionStorageMixin implements RegionalSkyLightS
     @Shadow @Final private LightLayer layer;
     @Shadow @Final protected LightChunkGetter chunkSource;
 
-    @Unique private RegionalSkyLight.Region mia$skyLightRegion;
+    @Unique private @Nullable RegionalSkyLight.Region mia$skyLightRegion;
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void mia$resolveSkyLightRegion(CallbackInfo ci) {
@@ -33,7 +33,7 @@ public abstract class LayerLightSectionStorageMixin implements RegionalSkyLightS
     }
 
     @Override
-    public RegionalSkyLight.Region mia$getSkyLightRegion() {
+    public @Nullable RegionalSkyLight.Region mia$getSkyLightRegion() {
         return this.mia$skyLightRegion;
     }
 

@@ -21,13 +21,13 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class MiaFungusBlock extends VegetationBlock implements BonemealableBlock {
+    private static final MapCodec<ResourceKey<ConfiguredFeature<?, ?>>> FEATURE =
+            ResourceKey.codec(Registries.CONFIGURED_FEATURE).fieldOf("feature");
     public static final MapCodec<MiaFungusBlock> CODEC =
             RecordCodecBuilder.mapCodec(
                     instance ->
                             instance.group(
-                                            ResourceKey.codec(Registries.CONFIGURED_FEATURE)
-                                                    .fieldOf("feature")
-                                                    .forGetter(block -> block.feature),
+                                            FEATURE.forGetter(block -> block.feature),
                                             propertiesCodec())
                                     .apply(instance, MiaFungusBlock::new));
     private static final VoxelShape SHAPE = Block.column(8.0, 0.0, 9.0);

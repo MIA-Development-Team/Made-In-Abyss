@@ -198,7 +198,7 @@ public final class PedestalBlockEntity extends BlockEntity implements WorldlyCon
     }
 
     @Override
-    public @Nullable Packet<ClientGamePacketListener> getUpdatePacket() {
+    public Packet<ClientGamePacketListener> getUpdatePacket() {
         return ClientboundBlockEntityDataPacket.create(this);
     }
 

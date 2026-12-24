@@ -4,6 +4,8 @@ import com.altnoir.mementoinabyss.init.MiaStructurePlacementTypes;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Optional;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ChunkGeneratorStructureState;
@@ -21,6 +23,8 @@ public final class AbyssWallStructurePlacement extends StructurePlacement {
                                                     .forGetter(AbyssWallStructurePlacement::plan))
                                     .apply(instance, AbyssWallStructurePlacement::new));
 
+    @Getter
+    @Accessors(fluent = true)
     private final AbyssWallPlanConfig plan;
 
     private AbyssWallStructurePlacement(
@@ -42,10 +46,6 @@ public final class AbyssWallStructurePlacement extends StructurePlacement {
                 plan.salt(),
                 Optional.empty(),
                 plan);
-    }
-
-    public AbyssWallPlanConfig plan() {
-        return this.plan;
     }
 
     @Override

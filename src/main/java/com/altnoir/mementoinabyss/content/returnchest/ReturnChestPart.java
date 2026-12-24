@@ -4,6 +4,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.StringRepresentable;
 import org.jspecify.annotations.Nullable;
@@ -40,14 +42,12 @@ public enum ReturnChestPart implements StringRepresentable {
         BY_OFFSET = Collections.unmodifiableMap(byOffset);
     }
 
+    @Getter
+    @Accessors(fluent = true)
     private final BlockPos offset;
 
     ReturnChestPart(int x, int y, int z) {
         this.offset = new BlockPos(x, y, z);
-    }
-
-    public BlockPos offset() {
-        return offset;
     }
 
     public boolean isCore() {

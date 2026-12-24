@@ -299,8 +299,6 @@ public final class RopeItem extends Item {
     }
 
     private static void notify(Player player, String key, Object... arguments) {
-        if (player != null) {
-            player.sendOverlayMessage(Component.translatable("mementoinabyss." + key, arguments));
-        }
+        player.sendOverlayMessage(Component.translatable("mementoinabyss." + key, arguments));
     }
 }

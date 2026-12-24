@@ -3,12 +3,15 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Objects;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 
 /** Immutable world-local geometry; radius is the effective overworld radius (twice config). */
+@Accessors(fluent = true)
 public final class OverworldAbyssShape {
-    private final int radius, minY, maxY, abyssMaxY;
-    private final long seed;
-    private final double outerSteepness, slopeBand;
+    @Getter private final int radius, minY, maxY, abyssMaxY;
+    @Getter private final long seed;
+    @Getter private final double outerSteepness, slopeBand;
     private final int hash;
     private final OverworldAbyssMountains mountains;
 
@@ -93,34 +96,6 @@ public final class OverworldAbyssShape {
                 Objects.hash(
                         radius, minY, maxY, seed, this.outerSteepness, this.slopeBand, abyssMaxY);
         this.mountains = new OverworldAbyssMountains(this);
-    }
-
-    public int radius() {
-        return radius;
-    }
-
-    public int minY() {
-        return minY;
-    }
-
-    public int maxY() {
-        return maxY;
-    }
-
-    public long seed() {
-        return seed;
-    }
-
-    public double outerSteepness() {
-        return outerSteepness;
-    }
-
-    public double slopeBand() {
-        return slopeBand;
-    }
-
-    public int abyssMaxY() {
-        return abyssMaxY;
     }
 
     public OverworldAbyssMountains.Sample sample(int x, int z) {

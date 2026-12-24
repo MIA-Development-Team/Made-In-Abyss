@@ -33,9 +33,10 @@ public abstract class SurfaceRulesContextMixin {
                                     "Lnet/minecraft/world/level/levelgen/NoiseChunk;preliminarySurfaceLevel(II)I"))
     private int mia$keepOriginalMinSurface(
             NoiseChunk chunk, int sampleX, int sampleZ, Operation<Integer> original) {
-        if (!(chunk instanceof AbyssOriginalSurface abyss))
-            return original.call(chunk, sampleX, sampleZ);
-        DensityFunction surface = abyss.mia$originalPreliminarySurface();
+        DensityFunction surface =
+                chunk instanceof AbyssOriginalSurface abyss
+                        ? abyss.mia$originalPreliminarySurface()
+                        : null;
         return surface == null
                 ? original.call(chunk, sampleX, sampleZ)
                 : Mth.floor(

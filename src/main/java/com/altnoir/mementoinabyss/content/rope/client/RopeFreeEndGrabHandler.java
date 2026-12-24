@@ -4,9 +4,11 @@ import com.altnoir.mementoinabyss.content.rope.RopeConnectorBlockEntity;
 import com.altnoir.mementoinabyss.impl.rope.RopeSimulation;
 import com.altnoir.mementoinabyss.network.RopeNodeGrabPayload;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Client input state for dragging a selected node of a single-ended rope.
@@ -26,18 +28,9 @@ public final class RopeFreeEndGrabHandler {
         if (minecraft.player == null) {
             return;
         }
-        int point = findLookedAtNode(connector, minecraft);
-        RopeSimulation rope = connector.getClientRope();
-        if (point < 1 || rope == null) {
-            return;
-        }
-        connectorPos = connector.getBlockPos().immutable();
-        grabbedPoint = point;
-        grabbedPosition = new Vec3(rope.x(point), rope.y(point), rope.z(point));
-        attach(connector);
-        send(
-                RopeNodeGrabPayload.Action.BEGIN,
-                heldPosition(minecraft.player.getEyePosition(), minecraft.player.getLookAngle()));
+        var player = minecraft.player;
+        var rope = connector.getClientRope();
+        if (rope != null) begin(connector, findLookedAtNode(rope, player), player);
     }
 
     public static void tick() {
@@ -52,9 +45,9 @@ public final class RopeFreeEndGrabHandler {
                     && !wasUseDown
                     && minecraft.screen == null
                     && minecraft.player.getMainHandItem().isEmpty()) {
-                GrabSelection hit = findLookedAtFreeRope(minecraft);
+                GrabSelection hit = findLookedAtFreeRope(minecraft.player);
                 if (hit != null) {
-                    begin(hit.connector, hit.point);
+                    begin(hit.connector, hit.point, minecraft.player);
                 }
             }
             wasUseDown = useDown;
@@ -107,7 +100,7 @@ public final class RopeFreeEndGrabHandler {
         resetState();
     }
 
-    private static void begin(RopeConnectorBlockEntity connector, int point) {
+    private static void begin(RopeConnectorBlockEntity connector, int point, LocalPlayer player) {
         RopeSimulation rope = connector.getClientRope();
         if (rope == null || point < 1 || point >= rope.pointCount()) {
             return;
@@ -116,10 +109,9 @@ public final class RopeFreeEndGrabHandler {
         grabbedPoint = point;
         grabbedPosition = new Vec3(rope.x(point), rope.y(point), rope.z(point));
         attach(connector);
-        Minecraft minecraft = Minecraft.getInstance();
         send(
                 RopeNodeGrabPayload.Action.BEGIN,
-                heldPosition(minecraft.player.getEyePosition(), minecraft.player.getLookAngle()));
+                heldPosition(player.getEyePosition(), player.getLookAngle()));
     }
 
     private static void attach(RopeConnectorBlockEntity connector) {
@@ -144,21 +136,16 @@ public final class RopeFreeEndGrabHandler {
         return eyePosition.add(lookDirection.scale(0.55)).add(0.0, -0.35, 0.0);
     }
 
-    private static GrabSelection findLookedAtFreeRope(Minecraft minecraft) {
+    private static @Nullable GrabSelection findLookedAtFreeRope(LocalPlayer player) {
         GrabSelection closest = null;
         for (RopeConnectorBlockEntity connector : RopeConnectorBlockEntity.clientInstances()) {
-            if (!connector.hasFreeEnd()
-                    || connector.getClientRope() == null
-                    || connector.getLevel() != minecraft.level) {
+            var rope = connector.getClientRope();
+            if (!connector.hasFreeEnd() || rope == null || connector.getLevel() != player.level())
                 continue;
-            }
-            int point = findLookedAtNode(connector, minecraft);
-            if (point < 1) {
-                continue;
-            }
-            RopeSimulation rope = connector.getClientRope();
+            int point = findLookedAtNode(rope, player);
+            if (point < 1) continue;
             Vec3 node = new Vec3(rope.x(point), rope.y(point), rope.z(point));
-            double distance = minecraft.player.getEyePosition().distanceToSqr(node);
+            double distance = player.getEyePosition().distanceToSqr(node);
             if (closest == null || distance < closest.distanceSquared) {
                 closest = new GrabSelection(connector, point, distance);
             }
@@ -166,13 +153,9 @@ public final class RopeFreeEndGrabHandler {
         return closest;
     }
 
-    private static int findLookedAtNode(RopeConnectorBlockEntity connector, Minecraft minecraft) {
-        RopeSimulation rope = connector.getClientRope();
-        if (rope == null) {
-            return -1;
-        }
-        Vec3 rayStart = minecraft.player.getEyePosition();
-        Vec3 rayEnd = rayStart.add(minecraft.player.getLookAngle().scale(GRAB_REACH));
+    private static int findLookedAtNode(RopeSimulation rope, LocalPlayer player) {
+        Vec3 rayStart = player.getEyePosition();
+        Vec3 rayEnd = rayStart.add(player.getLookAngle().scale(GRAB_REACH));
         int closestPoint = -1;
         double closestDistance = Double.POSITIVE_INFINITY;
         for (int point = 1; point < rope.pointCount(); point++) {

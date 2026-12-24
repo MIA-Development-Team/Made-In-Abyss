@@ -45,6 +45,7 @@ import net.minecraft.world.level.levelgen.placement.PlacementModifier;
 import net.minecraft.world.level.levelgen.placement.RandomOffsetPlacement;
 import net.minecraft.world.level.levelgen.placement.RarityFilter;
 import net.minecraft.world.level.levelgen.placement.SurfaceWaterDepthFilter;
+import org.jspecify.annotations.Nullable;
 
 public final class MiaAbyssPlacements {
     public static final ResourceKey<PlacedFeature> MARGINAL_WEED_BONEMEAL =
@@ -583,7 +584,11 @@ public final class MiaAbyssPlacements {
      * 26.1 replacement for RandomPatch: layer anchor → N tries → triangle scatter → only air.
      */
     private static List<PlacementModifier> patchOnEveryLayer(
-            PlacementModifier prefix, int layerCount, int tries, int xzSpread, int ySpread) {
+            @Nullable PlacementModifier prefix,
+            int layerCount,
+            int tries,
+            int xzSpread,
+            int ySpread) {
         ArrayList<PlacementModifier> modifiers = new ArrayList<>();
         if (prefix != null) {
             modifiers.add(prefix);

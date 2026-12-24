@@ -6,6 +6,7 @@ import net.minecraft.world.Container;
 import net.minecraft.world.WorldlyContainer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import org.jspecify.annotations.Nullable;
 
 final class ReturnChestItemAccess implements WorldlyContainer {
     private final ReturnChestBlockEntity chest;
@@ -14,7 +15,7 @@ final class ReturnChestItemAccess implements WorldlyContainer {
         this.chest = chest;
     }
 
-    private Container channel() {
+    private @Nullable Container channel() {
         if (!(chest.getLevel() instanceof ServerLevel level)) return null;
         ReturnChestBlockEntity core = chest.controller(level);
         if (core == null || core.connection() == 0) return null;
@@ -33,7 +34,7 @@ final class ReturnChestItemAccess implements WorldlyContainer {
     }
 
     @Override
-    public boolean canPlaceItemThroughFace(int slot, ItemStack stack, Direction side) {
+    public boolean canPlaceItemThroughFace(int slot, ItemStack stack, @Nullable Direction side) {
         return false;
     }
 

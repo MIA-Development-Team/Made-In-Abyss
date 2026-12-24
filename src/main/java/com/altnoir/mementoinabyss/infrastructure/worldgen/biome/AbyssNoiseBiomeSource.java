@@ -5,8 +5,11 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.MapCodec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Stream;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
@@ -37,8 +40,7 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
                     instance ->
                             instance.group(
                                             RADIUS_CODEC.forGetter(AbyssNoiseBiomeSource::radius),
-                                            DIRECT_CODEC.forGetter(
-                                                    AbyssNoiseBiomeSource::parameters),
+                                            DIRECT_CODEC.forGetter(source -> source.parameters),
                                             ABYSS_DIRECT_CODEC.forGetter(
                                                     source ->
                                                             Optional.ofNullable(
@@ -71,10 +73,13 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
                                                 }
                                             }));
 
+    @Getter
+    @Accessors(fluent = true)
     private final long radius;
+
     private final Climate.ParameterList<Holder<Biome>> parameters;
-    private final Climate.ParameterList<Holder<Biome>> abyssParameters;
-    private final Holder<Biome> abyss;
+    private final @Nullable Climate.ParameterList<Holder<Biome>> abyssParameters;
+    private final @Nullable Holder<Biome> abyss;
     private final AbyssClimateSampler climate = new AbyssClimateSampler();
 
     public void cacheClimateColumns(Climate.Sampler sampler, NoiseRouter router) {
@@ -87,7 +92,7 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
 
     private AbyssNoiseBiomeSource(
             long radius,
-            @Nullable Climate.ParameterList<Holder<Biome>> parameters,
+            Climate.ParameterList<Holder<Biome>> parameters,
             @Nullable Climate.ParameterList<Holder<Biome>> abyssParameters,
             @Nullable Holder<Biome> abyss) {
         if (abyssParameters != null && abyss != null) {
@@ -97,7 +102,7 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
             throw new IllegalArgumentException("Must specify either abyssParameters or abyss");
         }
         this.radius = radius;
-        this.parameters = parameters;
+        this.parameters = Objects.requireNonNull(parameters);
         this.abyssParameters = abyssParameters;
         this.abyss = abyss;
     }
@@ -109,8 +114,8 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
 
     public AbyssNoiseBiomeSource(
             long radius,
-            @Nullable Climate.ParameterList<Holder<Biome>> parameters,
-            @Nullable Climate.ParameterList<Holder<Biome>> abyssParameters) {
+            Climate.ParameterList<Holder<Biome>> parameters,
+            Climate.ParameterList<Holder<Biome>> abyssParameters) {
         this(radius, parameters, abyssParameters, null);
     }
 
@@ -121,12 +126,12 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
         if (abyss != null) {
             abyssStream = Stream.of(abyss);
         } else if (abyssParameters != null) {
-            abyssStream = this.abyssParameters().values().stream().map(Pair::getSecond);
+            abyssStream = this.abyssParameters.values().stream().map(Pair::getSecond);
         } else {
             throw new IllegalStateException("Both abyss and abyssParameters are null");
         }
 
-        return Stream.concat(abyssStream, this.parameters().values().stream().map(Pair::getSecond));
+        return Stream.concat(abyssStream, this.parameters.values().stream().map(Pair::getSecond));
     }
 
     @Override
@@ -146,21 +151,8 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
         return new AbyssNoiseBiomeSource(radius, parameters, abyssParameters);
     }
 
-    public long radius() {
-        return this.radius;
-    }
-
-    private Climate.ParameterList<Holder<Biome>> parameters() {
-        return this.parameters;
-    }
-
-    private Climate.ParameterList<Holder<Biome>> abyssParameters() {
-        return this.abyssParameters;
-    }
-
     @Override
-    public @Nullable Holder<Biome> getNoiseBiome(
-            int x, int y, int z, Climate.@NotNull Sampler sampler) {
+    public Holder<Biome> getNoiseBiome(int x, int y, int z, Climate.@NotNull Sampler sampler) {
 
         int blockX = QuartPos.toBlock(x);
         int blockZ = QuartPos.toBlock(z);
@@ -171,7 +163,7 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
             if (abyssParameters != null) {
                 return this.getAbyssNoiseBiome(sampleClimate(sampler, x, y, z));
             } else {
-                return abyss;
+                return Objects.requireNonNull(abyss);
             }
         } else {
             return this.getNoiseBiome(sampleClimate(sampler, x, y, z));
@@ -180,12 +172,13 @@ public class AbyssNoiseBiomeSource extends BiomeSource {
 
     @VisibleForDebug
     public Holder<Biome> getNoiseBiome(Climate.TargetPoint targetPoint) {
-        return this.parameters().findValue(targetPoint);
+        return this.parameters.findValue(targetPoint);
     }
 
     @VisibleForDebug
     public Holder<Biome> getAbyssNoiseBiome(Climate.TargetPoint targetPoint) {
-        return this.abyssParameters().findValue(targetPoint);
+        if (abyssParameters == null) return Objects.requireNonNull(abyss);
+        return abyssParameters.findValue(targetPoint);
     }
 
     @Override

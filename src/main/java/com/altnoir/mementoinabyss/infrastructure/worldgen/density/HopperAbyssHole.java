@@ -3,6 +3,8 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.levelgen.DensityFunction;
@@ -24,6 +26,8 @@ public final class HopperAbyssHole extends AbstractAbyssHole {
                                                             .forGetter(HopperAbyssHole::slope))
                                             .apply(instance, HopperAbyssHole::new)));
 
+    @Getter
+    @Accessors(fluent = true)
     private final float slope;
 
     public HopperAbyssHole(float radius, float multiplier, float slope) {
@@ -33,10 +37,6 @@ public final class HopperAbyssHole extends AbstractAbyssHole {
 
     public static float abyssRadius() {
         return MementoInAbyss.CONFIGS.worldGenSection.abyssRadius.get() * 2.0F;
-    }
-
-    public float slope() {
-        return slope;
     }
 
     @Override

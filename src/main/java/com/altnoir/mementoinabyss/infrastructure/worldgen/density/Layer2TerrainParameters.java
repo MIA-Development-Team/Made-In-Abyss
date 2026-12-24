@@ -3,11 +3,14 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 import com.altnoir.mementoinabyss.api.worldgen.Layer2TerrainKind;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import org.jspecify.annotations.Nullable;
 
 /** Region selectors supply scalar inputs; the serialized vanilla graph shapes the terrain. */
+@Accessors(fluent = true)
 public final class Layer2TerrainParameters implements DensityFunction {
     private static final int MAX_TERRAIN_KIND = Layer2TerrainKind.values().length - 1;
 
@@ -36,9 +39,9 @@ public final class Layer2TerrainParameters implements DensityFunction {
                                                                             ::parameter))
                                             .apply(instance, Layer2TerrainParameters::new)));
 
-    private final DensityFunction layout;
+    @Getter private final DensityFunction layout;
     private volatile @Nullable Layer2Layout partition;
-    private final Parameter parameter;
+    @Getter private final Parameter parameter;
 
     public Layer2TerrainParameters(DensityFunction layout, Parameter parameter) {
         this(layout, parameter, null);
@@ -64,14 +67,6 @@ public final class Layer2TerrainParameters implements DensityFunction {
         if (found[0] == null) throw new IllegalArgumentException("Missing layer 2 partition");
         this.partition = found[0];
         return found[0];
-    }
-
-    public DensityFunction layout() {
-        return layout;
-    }
-
-    public Parameter parameter() {
-        return parameter;
     }
 
     @Override

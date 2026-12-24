@@ -84,7 +84,7 @@ public final class EndlessCupBlock extends BaseEntityBlock implements SimpleWate
     }
 
     @Override
-    public @Nullable BlockState getStateForPlacement(BlockPlaceContext context) {
+    public BlockState getStateForPlacement(BlockPlaceContext context) {
         return defaultBlockState()
                 .setValue(
                         WATERLOGGED,
@@ -117,7 +117,7 @@ public final class EndlessCupBlock extends BaseEntityBlock implements SimpleWate
     }
 
     @Override
-    public @Nullable BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
+    public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
         return MiaBlockEntityTypes.ENDLESS_CUP.create(pos, state);
     }
 

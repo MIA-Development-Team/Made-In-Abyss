@@ -1,7 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
-import com.altnoir.mementoinabyss.impl.lod.server.MiaLodServer;
+import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -16,13 +16,11 @@ public record CrossDimensionLodReceiptPayload(
         long transferId,
         int chunkX,
         int chunkZ,
-        int cellSize,
         long targetRevision,
         int status)
         implements CustomPacketPayload {
     public static final int APPLIED = 0;
     public static final int RESYNC = 1;
-    public static final int CACHE_MISS = 2;
     public static final Type<CrossDimensionLodReceiptPayload> TYPE =
             new Type<>(
                     Identifier.fromNamespaceAndPath(
@@ -34,17 +32,13 @@ public record CrossDimensionLodReceiptPayload(
                             CrossDimensionLodReceiptPayload::decode);
 
     public CrossDimensionLodReceiptPayload {
-        if (linkId == null
-                || linkId.isBlank()
+        if (linkId.isBlank()
                 || linkId.length() > 256
                 || streamEpoch <= 0
                 || transferId <= 0
                 || targetRevision <= 0
-                || cellSize < 1
-                || cellSize > 16
-                || Integer.bitCount(cellSize) != 1
                 || status < APPLIED
-                || status > CACHE_MISS) {
+                || status > RESYNC) {
             throw new IllegalArgumentException("Invalid LOD receipt");
         }
     }
@@ -56,7 +50,6 @@ public record CrossDimensionLodReceiptPayload(
                 t.transferId(),
                 t.chunkX(),
                 t.chunkZ(),
-                t.cellSize(),
                 t.targetRevision(),
                 status);
     }
@@ -67,7 +60,6 @@ public record CrossDimensionLodReceiptPayload(
                 && transferId == t.transferId()
                 && chunkX == t.chunkX()
                 && chunkZ == t.chunkZ()
-                && cellSize == t.cellSize()
                 && targetRevision == t.targetRevision();
     }
 
@@ -77,7 +69,6 @@ public record CrossDimensionLodReceiptPayload(
         buffer.writeLong(transferId);
         buffer.writeInt(chunkX);
         buffer.writeInt(chunkZ);
-        buffer.writeVarInt(cellSize);
         buffer.writeLong(targetRevision);
         buffer.writeVarInt(status);
     }
@@ -89,7 +80,6 @@ public record CrossDimensionLodReceiptPayload(
                 buffer.readLong(),
                 buffer.readInt(),
                 buffer.readInt(),
-                buffer.readVarInt(),
                 buffer.readLong(),
                 buffer.readVarInt());
     }
@@ -98,7 +88,7 @@ public record CrossDimensionLodReceiptPayload(
         context.enqueueWork(
                 () -> {
                     if (context.player() instanceof ServerPlayer player)
-                        MiaLodServer.receiveLodReceipt(player, payload);
+                        LodServer.receiveLodReceipt(player, payload);
                 });
     }
 

@@ -67,7 +67,7 @@ public final class BiomeAmbientLightRenderer {
     }
 
     private static void restore(LightmapRenderState state) {
-        if (!applied) return;
+        if (!applied || nativeAmbient == null) return;
         state.ambientColor = nativeAmbient;
         state.needsUpdate = true;
         applied = false;

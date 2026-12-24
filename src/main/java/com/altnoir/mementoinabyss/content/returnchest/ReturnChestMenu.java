@@ -3,6 +3,8 @@ package com.altnoir.mementoinabyss.content.returnchest;
 import com.altnoir.mementoinabyss.init.MiaMenus;
 import java.util.Arrays;
 import java.util.UUID;
+import lombok.Getter;
+import lombok.experimental.Accessors;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Container;
@@ -15,6 +17,7 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import org.jspecify.annotations.Nullable;
 
+@Accessors(fluent = true)
 public final class ReturnChestMenu extends AbstractContainerMenu {
     public static final int COLUMNS = 8;
     public static final int ROWS = 6;
@@ -27,14 +30,14 @@ public final class ReturnChestMenu extends AbstractContainerMenu {
     private static final int DATA_MAX_ROW = 1;
     private static final int PLAYER_SLOTS = 36;
 
-    private final ReturnStorage.Channel channel;
+    private final ReturnStorage.@Nullable Channel channel;
     private final @Nullable ReturnChestBlockEntity core;
     private final BlockPos accessPos;
     private final int connection;
     private final Container window;
     private final Runnable contentListener = this::contentChanged;
-    private int scrollRow;
-    private int maxRow;
+    @Getter private int scrollRow;
+    @Getter private int maxRow;
     private final ContainerData data =
             new ContainerData() {
                 @Override
@@ -65,7 +68,7 @@ public final class ReturnChestMenu extends AbstractContainerMenu {
     ReturnChestMenu(
             int id,
             Inventory inventory,
-            ReturnStorage.Channel channel,
+            ReturnStorage.@Nullable Channel channel,
             @Nullable ReturnChestBlockEntity core,
             BlockPos accessPos,
             int connection) {
@@ -105,14 +108,6 @@ public final class ReturnChestMenu extends AbstractContainerMenu {
         return Math.max(0, (occupied + COLUMNS - 1) / COLUMNS - (ROWS - 1));
     }
 
-    public int scrollRow() {
-        return scrollRow;
-    }
-
-    public int maxRow() {
-        return maxRow;
-    }
-
     private void moveTo(int row) {
         int clamped = Math.max(0, Math.min(row, maxRow));
         scrollRow = clamped;
@@ -120,6 +115,7 @@ public final class ReturnChestMenu extends AbstractContainerMenu {
     }
 
     private void contentChanged() {
+        if (channel == null) return;
         int rows = maxRowFor(channel.occupied());
         if (rows != maxRow) maxRow = rows;
         if (scrollRow > maxRow) moveTo(maxRow);

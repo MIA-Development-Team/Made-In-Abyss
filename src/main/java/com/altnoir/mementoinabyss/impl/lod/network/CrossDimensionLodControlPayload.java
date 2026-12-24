@@ -1,7 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
-import com.altnoir.mementoinabyss.impl.lod.server.MiaLodServer;
+import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -27,9 +27,12 @@ public record CrossDimensionLodControlPayload(boolean active) implements CustomP
     }
 
     public static void handle(CrossDimensionLodControlPayload payload, IPayloadContext context) {
-        if (context.player() instanceof ServerPlayer player) {
-            MiaLodServer.setClientActive(player, payload.active);
-        }
+        context.enqueueWork(
+                () -> {
+                    if (context.player() instanceof ServerPlayer player) {
+                        LodServer.setClientActive(player, payload.active);
+                    }
+                });
     }
 
     @Override
