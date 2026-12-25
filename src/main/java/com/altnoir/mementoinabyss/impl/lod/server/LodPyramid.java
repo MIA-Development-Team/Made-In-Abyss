@@ -184,9 +184,11 @@ final class LodPyramid {
             long key = page.key();
             var old = db.load(key);
             if (LodClipmap.level(key) > 0) {
-                // A prediction may race an octant update. Never replace an existing parent.
-                if (old == null) db.put(page);
-                else if (old.contentHash() != page.contentHash()) changed.add(old);
+                // A real child may arrive while a worker refines this page.
+                // Reconcile against the committed octants in the same transaction.
+                var merged = old == null ? page : LodVolume.upgrade(old, page);
+                if (old == null || old.contentHash() != merged.contentHash()) db.put(merged);
+                if (merged.contentHash() != page.contentHash()) changed.add(merged);
                 continue;
             }
             clean.add(key);
@@ -206,7 +208,7 @@ final class LodPyramid {
             for (var entry : parents.long2ObjectEntrySet()) {
                 long key = entry.getLongKey();
                 var old = db.load(key);
-                var parent = volume.build(key, old, entry.getValue());
+                var parent = volume.fold(key, old, entry.getValue());
                 if (old != null && old.contentHash() == parent.contentHash()) continue;
                 db.put(parent);
                 changed.add(parent);

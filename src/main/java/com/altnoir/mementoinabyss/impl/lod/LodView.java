@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod;
 
 import java.util.List;
+import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
 /** Immutable camera-relative side planes plus screen scale. Independent of Minecraft/world access. */
@@ -41,6 +42,13 @@ public record LodView(double x, double y, double z, double pixelScale, List<Plan
                 throw new IllegalArgumentException("Invalid LOD camera plane");
             }
         }
+    }
+
+    /** The two inward normals of the horizontal frustum bisect the camera axis. */
+    public Vec3 centerRay() {
+        var left = planes.get(0);
+        var right = planes.get(1);
+        return new Vec3(left.x + right.x, left.y + right.y, left.z + right.z).normalize();
     }
 
     public double distanceSquared(

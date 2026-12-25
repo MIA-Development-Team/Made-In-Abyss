@@ -174,11 +174,12 @@ public final class LodServer {
             resumeAt = tick + 10;
             return 0;
         }
-        // Stop admission immediately, but don't halve the window on every tick
-        // of a single burst of section conversions.
+        // A continuous stream of cheap previews is normal. Keep a small
+        // native window while ticks are healthy, even if that queue never empties.
         if (MiaExecutors.backlogged()) {
-            if (tick % 10 == 0) window = Math.max(1, window / 2);
-            return 0;
+            int floor = Math.max(1, workers / 2);
+            if (tick % 10 == 0) window = Math.max(floor, window / 2);
+            return Math.min(window, floor);
         }
         if (tick % 10 == 0) {
             if (load >= .96) window = Math.max(1, window - 1);
@@ -199,6 +200,8 @@ public final class LodServer {
             return;
         }
         var ready = new ArrayList<LodStream>();
+        var nativeSources = new HashSet<LodBackend>();
+        int radius = config.crossDimensionLodViewDistance.get() * 16;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             var viewer = viewers.get(player.getUUID());
             if (viewer == null) continue;
@@ -209,8 +212,18 @@ public final class LodServer {
             viewer.updateLinks();
             if (viewer.streams.isEmpty()) continue;
             var anchor = player.getCamera().position();
-            for (var stream : viewer.streams.values())
-                if (stream.hasView(tick, anchor)) ready.add(stream);
+            // Only this viewer's active dimensions share the coverage barrier.
+            int first = ready.size(), stage = 0;
+            for (var stream : viewer.streams.values()) {
+                if (!stream.hasView(tick, anchor)) continue;
+                stage = Math.max(stage, stream.plan(tick, radius, viewer.streams.values()));
+                ready.add(stream);
+            }
+            for (int i = first; i < ready.size(); i++) {
+                var stream = ready.get(i);
+                stream.stage = stage;
+                if (stage == 0) nativeSources.add(stream.backend);
+            }
         }
 
         // Rotate the first viewer to share the source read budget under contention.
@@ -227,24 +240,14 @@ public final class LodServer {
         // an entire generation window when the camera moves.
         for (var backend : backends.values()) {
             int before = backend.generating();
-            backend.maintain(Math.max(0, foreground));
+            backend.maintain(Math.max(0, foreground), nativeSources.contains(backend));
             int added = backend.generating() - before;
             foreground -= added;
             running += added;
         }
-        int remaining = ready.size();
-        for (var stream : ready) {
-            int before = stream.backend.generating();
-            stream.tick(
-                    tick,
-                    config.crossDimensionLodViewDistance.get() * 16,
-                    Math.ceilDiv(Math.max(0, foreground), remaining--));
-            int added = stream.backend.generating() - before;
-            foreground -= added;
-            running += added;
-        }
+        for (var stream : ready) stream.tick(tick);
 
-        ready.removeIf(stream -> !stream.canImprove(tick));
+        ready.removeIf(stream -> !stream.canImprove());
         int budget =
                 ready.isEmpty() && pregen == null ? 0 : backgroundLimit(server, workers, running);
         if (budget > 0) improve(ready, budget, Math.max(0, budget - running));
@@ -268,15 +271,16 @@ public final class LodServer {
                 MementoInAbyss.LOGGER.info("LOD pregen: {}", result);
             }
         }
+        // Count native admissions in columns. Each stream can also refine
+        // several small coarse pages without consuming native column slots.
+        int columns = Math.max(0, Math.min(tiles, spare));
         remaining = ready.size();
         for (var stream : ready) {
-            if (tiles == 0) break;
+            if (columns == 0) break;
+            int share = Math.ceilDiv(columns, remaining--);
             int before = stream.backend.generating();
-            int share = Math.ceilDiv(tiles, remaining);
-            stream.improve(tick, Math.ceilDiv(spare, remaining), share);
-            spare -= stream.backend.generating() - before;
-            tiles -= share;
-            remaining--;
+            stream.improve(share);
+            columns -= stream.backend.generating() - before;
         }
     }
 

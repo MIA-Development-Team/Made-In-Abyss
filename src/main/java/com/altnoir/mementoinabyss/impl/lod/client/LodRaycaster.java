@@ -31,10 +31,16 @@ import org.lwjgl.system.MemoryStack;
 public final class LodRaycaster implements AutoCloseable {
     // Local, below, above. See lod_view.glsl for the matching std140 layout.
     static final int MAX_LAYERS = 3;
-    private static final int VIEW_BYTES = 96 + MAX_LAYERS * 48;
+    private static final int VIEW_BYTES = 96 + MAX_LAYERS * 64;
 
     record Layer(
-            LodBrickMap map, int minY, int height, int radius, int base, GpuTextureView lightmap) {}
+            LodBrickMap map,
+            int minY,
+            int height,
+            int radius,
+            int base,
+            int detail,
+            GpuTextureView lightmap) {}
 
     private static final RenderPipeline PIPELINE =
             RenderPipeline.builder()
@@ -154,7 +160,8 @@ public final class LodRaycaster implements AutoCloseable {
                                 map.directory.base / 4,
                                 map.stacks.base,
                                 map.mixed.base,
-                                map.materials.base / 8);
+                                map.materials.base / 8)
+                        .putVec4(layer.detail, 0, 0, 0);
             }
             device.createCommandEncoder()
                     .writeToBuffer(view.slice(), bytes.position(VIEW_BYTES).flip());

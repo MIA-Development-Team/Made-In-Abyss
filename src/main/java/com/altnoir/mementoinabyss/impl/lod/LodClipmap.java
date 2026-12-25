@@ -8,7 +8,7 @@ public final class LodClipmap {
     public static final int MAX_CHUNKS = 2048;
     public static final int MAX_RADIUS = MAX_CHUNKS * 16;
     public static final int LEVELS = 8;
-    public static final int SIDE = 80;
+    public static final int SIDE = 120;
     public static final int BASE = 512;
     public static final int MIN_BASE = 192;
     private static final int SHIFT = 12;
@@ -16,7 +16,8 @@ public final class LodClipmap {
     private LodClipmap() {}
 
     public static int levels(int radius, int base) {
-        int levels = 1;
+        // Even a small view needs a preview while native L0 chunks are generated.
+        int levels = 2;
         // Include a parent even at the outer transition when it overlaps the view limit.
         while (levels < LEVELS && radius > (base * 3 / 4) << (levels - 1)) levels++;
         return levels;
@@ -38,6 +39,13 @@ public final class LodClipmap {
 
     public static int span(int level) {
         return 16 << level;
+    }
+
+    // Retain the complete chain of parents for the expanded native window at the shaft.
+    public static boolean inDetail(int detail, int span, double centerX, double centerZ) {
+        if (detail <= 0) return false;
+        double limit = detail + span * .75;
+        return centerX * centerX + centerZ * centerZ <= limit * limit;
     }
 
     public static long key(int level, int x, int y, int z, int minSection) {

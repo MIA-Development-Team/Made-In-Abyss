@@ -2,26 +2,19 @@ package com.altnoir.mementoinabyss.impl.lod.server;
 
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodQuality;
-import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.ArrayList;
 import java.util.concurrent.CompletableFuture;
-import net.minecraft.core.SectionPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import org.jspecify.annotations.Nullable;
 
-/** Constant-space square spiral. First establish a coarse view, then fill native 4x4 tiles. */
+/** Manual pre-generation only. First establish a coarse view, then fill native 4x4 tiles. */
 final class LodPregen {
     final LodBackend backend;
     private final ServerLevel source;
     private final int cx, cz, radius, minX, minZ, maxX, maxZ;
-    // Manual pregen covers every height. Automatic jobs only descend predicted octants
-    // of the requested vertical stack. Each native tile can finish independently.
-    private final int parentLevel;
-    private final int[] predicted;
-    final long root;
     private final ArrayList<Long2ObjectLinkedOpenHashMap<CompletableFuture<@Nullable Section>>>
             pending = new ArrayList<>();
     private int scale, x, z, dx = 1, dz, done, total, queued;
@@ -37,42 +30,9 @@ final class LodPregen {
         maxX = cx + radius;
         minZ = cz - radius;
         maxZ = cz + radius;
-        parentLevel = 0;
-        predicted = new int[0];
-        root = 0;
         int level = 1;
         while (level + 1 < LodClipmap.LEVELS && (16 << level) < radius) level++;
         reset(level);
-    }
-
-    LodPregen(LodBackend backend, LodView view, long key) {
-        this.backend = backend;
-        source = backend.sourceLevel();
-        root = key;
-        parentLevel = LodClipmap.level(key);
-        int size = 1 << parentLevel;
-        minX = SectionPos.x(key) * size;
-        minZ = SectionPos.z(key) * size;
-        maxX = minX + size - 1;
-        maxZ = minZ + size - 1;
-        cx = Math.clamp((int) Math.floor(view.x() / 16), minX, maxX);
-        cz = Math.clamp((int) Math.floor(view.z() / 16), minZ, maxZ);
-        radius = size / 2;
-        predicted = new int[Math.ceilDiv(source.getSectionsCount(), size)];
-        reset(0);
-    }
-
-    void include(int y, int quality) {
-        for (int i = 0; i < 8; i++)
-            if (((quality >> (2 * i)) & 3) == LodQuality.PREDICTED.ordinal())
-                predicted[y] |= 1 << i;
-    }
-
-    private boolean needed(int x, int y, int z) {
-        if (parentLevel == 0) return true;
-        int shift = parentLevel - 1;
-        int octant = ((x >> shift) & 1) | (((z >> shift) & 1) << 1) | (((y >> shift) & 1) << 2);
-        return (predicted[y >> parentLevel] & (1 << octant)) != 0;
     }
 
     private void reset(int level) {
@@ -83,13 +43,9 @@ final class LodPregen {
         total = ((maxX >> shift) - (minX >> shift) + 1) * ((maxZ >> shift) - (minZ >> shift) + 1);
     }
 
-    boolean complete() {
-        return scale == 0 && done == total && checkpoint == null;
-    }
-
     String status() {
         String phase =
-                checkpoint != null ? "committing" : scale == 0 ? "native" : "prediction L" + scale;
+                checkpoint != null ? "committing" : scale == 0 ? "native" : "voxel L" + scale;
         return "%s (%d, %d) r=%d chunks, %s %d/%d tiles"
                 .formatted(source.dimension().identifier(), cx, cz, radius, phase, done, total);
     }
@@ -118,7 +74,6 @@ final class LodPregen {
                 if (scale == 0 && (bx < minX || bx > maxX || bz < minZ || bz > maxZ)) continue;
                 if (bx < -1875000 || bx >= 1875000 || bz < -1875000 || bz >= 1875000) continue;
                 for (int y = 0; y < count; y++) {
-                    if (!needed(bx, y, bz)) continue;
                     long key =
                             LodClipmap.key(
                                     scale, bx >> scale, y, bz >> scale, source.getMinSectionY());
@@ -141,15 +96,12 @@ final class LodPregen {
         if (backend.pyramid.busy()) return null;
         if (done == total) {
             if (scale == 0) {
-                // Automatic updates use the normal batched commit. Only the manual
-                // command needs a durable completion notification.
-                if (parentLevel != 0) return "Completed";
                 checkpoint = backend.pyramid.checkpoint();
                 return null;
             }
             reset(0);
         }
-        // Bound the spiral walk over already complete octants. Prediction tiles
+        // Bound the spiral walk outside the requested square. Coarse tiles
         // are small and can share a single database round trip.
         int width = scale == 0 ? window : 128;
         for (int walked = 0; queued < total && pending.size() < width && walked < 128; walked++)
@@ -174,8 +126,9 @@ final class LodPregen {
                     if (!work.isCancelled())
                         return "Generation failed at " + entry.getLongKey() + ", see server log";
                     entry.setValue(null);
-                } else if (work.resultNow() == null || !backend.published(work.resultNow()))
-                    entry.setValue(null);
+                } else if (work.resultNow() == null
+                        || work.resultNow().minimum() == LodQuality.PREVIEW
+                        || !backend.published(work.resultNow())) entry.setValue(null);
                 else it.remove();
             }
             if (batch.isEmpty()) {

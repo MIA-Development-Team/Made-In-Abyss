@@ -15,6 +15,7 @@ import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
 public class MiaNoiseRouterData extends NoiseRouterData {
+    public static final int ABYSS_FLOOR = -190;
     public static final ResourceKey<DensityFunction> Y = createKey("y");
     public static final ResourceKey<DensityFunction> SHIFT_X = createKey("shift_x");
     public static final ResourceKey<DensityFunction> SHIFT_Z = createKey("shift_z");
@@ -322,7 +323,7 @@ public class MiaNoiseRouterData extends NoiseRouterData {
         DensityFunction finalDensity =
                 DensityFunctions.rangeChoice(
                         yFunction,
-                        -190,
+                        ABYSS_FLOOR,
                         MiaHeight.THE_ABYSS.maxY(),
                         combinedDensity,
                         DensityFunctions.constant(-64.0));

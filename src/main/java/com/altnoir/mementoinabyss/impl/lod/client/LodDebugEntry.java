@@ -113,7 +113,7 @@ public final class LodDebugEntry implements DebugScreenEntry {
         displayer.addLine(
                 String.format(
                         Locale.ROOT,
-                        "Server LOD: generating %d columns (%d local), %d tiles, %.1f chunks/s",
+                        "Native LOD: generating %d columns (%d local), %d tiles, %.1f chunks/s",
                         gen.columns(),
                         state.generating(),
                         gen.tiles(),
@@ -124,7 +124,9 @@ public final class LodDebugEntry implements DebugScreenEntry {
                         "MIA workers: %d/%d busy, %s",
                         gen.activeWorkers(),
                         gen.workers(),
-                        gen.budget() == 0 ? "no new background jobs" : "LOD window " + gen.budget()));
+                        gen.budget() == 0
+                                ? "no new background jobs"
+                                : "LOD window " + gen.budget()));
     }
 
     @Override

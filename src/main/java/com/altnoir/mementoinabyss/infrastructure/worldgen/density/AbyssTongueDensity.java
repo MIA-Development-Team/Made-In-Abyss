@@ -3,6 +3,7 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Map;
+import lombok.Getter;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import org.jspecify.annotations.Nullable;
@@ -27,10 +28,10 @@ public final class AbyssTongueDensity implements DensityFunction {
                                                             .forGetter(f -> f.solid))
                                             .apply(i, AbyssTongueDensity::new)));
 
-    private final DensityFunction input;
+    @Getter private final DensityFunction input;
     private final DensityFunction support;
     private final double radius;
-    private final boolean solid;
+    @Getter private final boolean solid;
     private final @Nullable AbyssTongueShape shape;
     private final int hash;
 

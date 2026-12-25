@@ -2,7 +2,8 @@ package com.altnoir.mementoinabyss.impl.lod;
 
 /** Source fidelity is independent of voxel scale. Two bits describe each child octant. */
 public enum LodQuality {
-    PREDICTED,
+    // A transient first pass. GENERATED is complete at the requested scale.
+    PREVIEW,
     GENERATED,
     AUTHORITATIVE;
 
@@ -14,7 +15,7 @@ public enum LodQuality {
         if ((mask & ~0xffff) != 0 || (mask & (mask >> 1) & 0x5555) != 0)
             throw new IllegalArgumentException("Invalid LOD quality");
         if (mask == AUTHORITATIVE.uniform()) return AUTHORITATIVE;
-        return ((mask | (mask >> 1)) & 0x5555) == 0x5555 ? GENERATED : PREDICTED;
+        return ((mask | (mask >> 1)) & 0x5555) == 0x5555 ? GENERATED : PREVIEW;
     }
 
     public int replace(int mask, int child) {

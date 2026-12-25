@@ -3,8 +3,10 @@ package com.altnoir.mementoinabyss.impl.lod.server;
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodLightLayers;
+import com.altnoir.mementoinabyss.impl.lod.LodLink;
 import com.altnoir.mementoinabyss.impl.lod.LodQuality;
 import com.altnoir.mementoinabyss.impl.lod.LodSection;
+import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.lighting.RegionalSkyLight;
 import com.mojang.logging.LogUtils;
@@ -17,6 +19,7 @@ import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.function.LongPredicate;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
@@ -37,6 +40,7 @@ final class LodBackend {
     private static final Executor CPU = MiaExecutors.executor(MiaExecutors.Priority.LOD_LOAD);
     private static final Executor BACKGROUND =
             MiaExecutors.executor(MiaExecutors.Priority.LOD_BACKGROUND);
+    static final int PAGE_WINDOW = 128;
     private static final int MAX_READS = 48;
     private static final long CACHE_BYTES = 128L << 20;
     private final SimpleRegionStorage storage;
@@ -94,6 +98,45 @@ final class LodBackend {
 
     ServerLevel sourceLevel() {
         return level;
+    }
+
+    // One sparse center ray on the server thread. A cache miss must never issue
+    // world reads or terrain generation just to decide where to start the spiral.
+    double focus(LodView view, LodLink link, int radius, double nearest) {
+        var ray = view.centerRay();
+        int levels = LodClipmap.levels(radius, view.base());
+        double y0 = link.sourceY(view.y()) - height.getMinY();
+        double start = 1, end = Math.min(radius, nearest);
+        if (Math.abs(ray.y) > 1e-7) {
+            double a = -y0 / ray.y, b = (height.getHeight() - y0) / ray.y;
+            start = Math.max(start, Math.min(a, b));
+            end = Math.min(end, Math.max(a, b));
+        } else if (y0 < 0 || y0 >= height.getHeight()) return nearest;
+        // Sub-section accuracy is enough for scheduling, even at the horizon.
+        for (double d = start; d < end; d += Math.max(1, d / 256)) {
+            int y = (int) Math.floor(y0 + d * ray.y);
+            if (y < 0 || y >= height.getHeight()) continue;
+            int x = (int) Math.floor(view.x() + d * ray.x);
+            int z = (int) Math.floor(view.z() + d * ray.z);
+            for (int level = 0; level < levels; level++) {
+                long key =
+                        LodClipmap.key(
+                                level,
+                                x >> (level + 4),
+                                y >> (level + 4),
+                                z >> (level + 4),
+                                height.getMinSectionY());
+                var page = cache.get(key);
+                if (page == null) continue;
+                int i =
+                        ((x >> level) & 15)
+                                | (((z >> level) & 15) << 4)
+                                | (((y >> level) & 15) << 8);
+                if (d >= (1 << level) && page.palette()[page.index(i)] != 0) return d;
+                break; // Known air wins over any coarser parent.
+            }
+        }
+        return nearest;
     }
 
     @Nullable Section match(long key, long hash) {
@@ -156,12 +199,14 @@ final class LodBackend {
     }
 
     // For the first overlap ring, refine from existing saves without charging generation slots.
-    void refine(Section parent) {
+    void refine(Section parent, LongPredicate requested) {
         long key = parent.key();
-        if (LodClipmap.level(key) != 1 || parent.minimum() != LodQuality.PREDICTED) return;
+        if (LodClipmap.level(key) != 1 || parent.minimum() == LodQuality.AUTHORITATIVE) return;
         int y = LodClipmap.y(key, 0) * 2;
         for (int i = 0; i < 8; i++) {
-            if (y + (i >> 2) >= sectionCount || ((parent.quality() >> (i * 2)) & 3) != 0) continue;
+            if (y + (i >> 2) >= sectionCount
+                    || ((parent.quality() >> (i * 2)) & 3) == LodQuality.AUTHORITATIVE.ordinal())
+                continue;
             long child =
                     LodClipmap.key(
                             0,
@@ -169,7 +214,9 @@ final class LodBackend {
                             y + (i >> 2),
                             2 * SectionPos.z(key) + ((i >> 1) & 1),
                             height.getMinSectionY());
-            if (cache.containsKey(child)) continue;
+            // The viewer already streams these L0 pages itself. A save-only
+            // conversion must not win that race and turn a miss into a relight.
+            if (requested.test(child) || cache.containsKey(child)) continue;
             long column = ChunkPos.pack(SectionPos.x(child), SectionPos.z(child));
             refine.computeIfAbsent(column, (long ignored) -> new BitSet()).set(y + (i >> 2));
             if (refine.size() > 8192) refine.removeFirst();
@@ -206,30 +253,33 @@ final class LodBackend {
 
     // A null future is backpressure. A null result needs an independently budgeted relight.
     @Nullable CompletableFuture<@Nullable Section> request(
-            long key, boolean generate, boolean allowStart) {
-        return request(key, generate, allowStart, false);
-    }
-
-    private @Nullable CompletableFuture<@Nullable Section> request(
             long key, boolean generate, boolean allowStart, boolean background) {
         int level = LodClipmap.level(key);
         var data = cache.getAndMoveToLast(key);
-        if (data != null) {
+        boolean refinePage = level > 0 && generate;
+        if (data != null && (!refinePage || data.minimum() != LodQuality.PREVIEW)) {
             hits++;
             return CompletableFuture.completedFuture(data);
         }
         var ready = converting.get(key);
         if (ready != null) return ready;
-        if (!pyramid.missed(key) || pyramid.busy() || converting.size() >= 4096) return null;
+        if ((data == null && !pyramid.missed(key)) || pyramid.busy() || converting.size() >= 4096)
+            return null;
         if (level > 0) {
-            if (coarseJobs >= 96) return null;
+            if (coarseJobs >= PAGE_WINDOW) return null;
             coarseJobs++;
-            ready = CompletableFuture.supplyAsync(() -> volume.build(key, null, null), COARSE);
+            ready =
+                    CompletableFuture.supplyAsync(
+                            () -> volume.generate(key, data, !refinePage),
+                            refinePage ? BACKGROUND : COARSE);
         } else {
+            // Keep disk probes independent of the native generation window.
+            if (!generate && converting.size() - coarseJobs >= PAGE_WINDOW * 2) return null;
             var pos = new ChunkPos(SectionPos.x(key), SectionPos.z(key));
             int y = SectionPos.y(key) - height.getMinSectionY();
             var raw = source(pos, generate, allowStart, background);
             if (raw == null) return null;
+            // L1 stays visible on a miss. Only a lit real chunk may supply L0.
             ready =
                     raw.thenApplyAsync(
                             t -> {
@@ -248,7 +298,7 @@ final class LodBackend {
                                 page.contentHash();
                                 return page;
                             },
-                            background ? BACKGROUND : CPU);
+                            background ? COARSE : CPU);
         }
         converting.put(key, ready);
         return ready;
@@ -256,17 +306,15 @@ final class LodBackend {
 
     @Nullable CompletableFuture<@Nullable Section> prepare(
             long key, boolean slot, boolean background) {
+        if (LodClipmap.level(key) > 0) return request(key, true, true, background);
         long column = ChunkPos.pack(SectionPos.x(key), SectionPos.z(key));
         var old = snapshots.get(column);
-        boolean relight =
-                LodClipmap.level(key) == 0
-                        && old != null
-                        && (old.resultNow() == null || old.resultNow().light == null);
+        boolean relight = old != null && (old.resultNow() == null || old.resultNow().light == null);
         return request(key, relight, !relight || slot, background);
     }
 
     /** Rebuild edits even when vanilla or a local capture currently covers the section. */
-    void maintain(int slots) {
+    void maintain(int slots, boolean nativeStage) {
         int before = generating();
         for (int i = 0, n = Math.min(128, dirty.size()); i < n; i++) {
             long key = dirty.removeFirstLong();
@@ -276,6 +324,11 @@ final class LodBackend {
                     || work.isCompletedExceptionally()
                     || work.resultNow() == null) dirty.add(key);
         }
+        if (nativeStage) refineSaved();
+        pyramid.flush(false);
+    }
+
+    private void refineSaved() {
         // Keep the requested Y mask until each saved column has actually been examined.
         // A fixed list of individual sections used to drop the tail on tall worlds.
         int budget = 256;
@@ -288,12 +341,11 @@ final class LodBackend {
                                 ChunkPos.getX(column),
                                 height.getMinSectionY() + y,
                                 ChunkPos.getZ(column));
-                if (request(key, false, true) != null) ys.clear(y);
+                if (request(key, false, true, false) != null) ys.clear(y);
                 budget--;
             }
             if (!ys.isEmpty()) refine.put(column, ys);
         }
-        pyramid.flush(false);
     }
 
     /** Requests for different heights and viewers join one immutable vanilla snapshot. */
@@ -390,7 +442,7 @@ final class LodBackend {
                             if (closed) throw new CancellationException();
                             if (saved != null) return CompletableFuture.completedFuture(saved);
                             return generator
-                                    .generate(pos, center, job.background ? BACKGROUND : CPU)
+                                    .generate(pos, center, job.background ? COARSE : CPU)
                                     .thenApply(blocks -> new Terrain(blocks, null, true));
                         },
                         level.getServer());
@@ -424,7 +476,7 @@ final class LodBackend {
                                             .calculate(blocks, palettes, sky);
                             return new Terrain(blocks[4], light, origin.resultNow().generated);
                         },
-                        job.background ? BACKGROUND : CPU);
+                        job.background ? COARSE : CPU);
     }
 
     private static @Nullable Terrain readSaved(
@@ -556,7 +608,8 @@ final class LodBackend {
             if (section == null) continue;
             install(section);
             dirty.remove(key);
-            pyramid.stage(section);
+            // Standalone previews are disposable. Mixed parents are written by fold().
+            if (section.minimum() != LodQuality.PREVIEW) pyramid.stage(section);
         }
     }
 

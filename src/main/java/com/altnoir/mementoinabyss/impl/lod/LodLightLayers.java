@@ -96,12 +96,16 @@ public final class LodLightLayers {
         return layers;
     }
 
+    public static int packedSize(int section, int count) {
+        return 4096 + (section == 0 ? 256 : 0) + (section == count - 1 ? 256 : 0);
+    }
+
     // SkyLightSectionStorage inherits the bottom plane of the next layer above a gap.
     // A missing block-light layer is dark. Neither rule depends on the LOD geometry.
     public byte[] pack(
             int section, boolean hasSky, RegionalSkyLight.@Nullable Region region, ChunkPos pos) {
         boolean bottom = section == 0, top = section == sky.length - 3;
-        byte[] out = new byte[4096 + (bottom ? 256 : 0) + (top ? 256 : 0)];
+        byte[] out = new byte[packedSize(section, sky.length - 2)];
         write(out, 0, section + 1, 0, 16, hasSky);
         if (bottom) write(out, 4096, 0, 15, 1, hasSky);
         if (top) write(out, out.length - 256, sky.length - 1, 0, 1, hasSky);

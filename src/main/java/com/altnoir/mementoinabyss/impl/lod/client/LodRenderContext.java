@@ -256,7 +256,14 @@ final class LodRenderContext {
                         level,
                         link.sourceType(),
                         new Vec3(camera.x, link.sourceY(camera.y), camera.z));
-        return new Layer(bricks, minY, height.height(), radius, cameraView.base(), lightmap);
+        return new Layer(
+                bricks,
+                minY,
+                height.height(),
+                radius,
+                cameraView.base(),
+                link.detailRadius(camera.x, camera.z),
+                lightmap);
     }
 
     // Use the source dimension's own clock tracks and lighting attributes, including when
@@ -314,6 +321,7 @@ final class LodRenderContext {
         double cy = link.sourceY(camera.y) - minY;
         int radius = Math.min(serverViewRadius, LodRenderer.requestedRadius());
         int base = reportedView == null ? LodClipmap.BASE : reportedView.base();
+        int detail = link.detailRadius(camera.x, camera.z);
         bricks.retain(
                 key -> {
                     int level = LodClipmap.level(key);
@@ -323,6 +331,12 @@ final class LodRenderContext {
                     double dx = (SectionPos.x(key) + .5) * span - camera.x;
                     double dy = (LodClipmap.y(key, minY >> 4) + .5) * span - cy;
                     double dz = (SectionPos.z(key) + .5) * span - camera.z;
+                    if (LodClipmap.inDetail(
+                            detail,
+                            span,
+                            (SectionPos.x(key) + .5) * span,
+                            (SectionPos.z(key) + .5) * span))
+                        reach = radius + Math.max(96, span * 3);
                     return dx * dx + dy * dy + dz * dz <= reach * reach;
                 });
         published.keySet().removeIf((long key) -> !bricks.hasSection(key));

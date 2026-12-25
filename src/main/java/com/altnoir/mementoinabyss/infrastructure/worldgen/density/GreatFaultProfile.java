@@ -29,6 +29,14 @@ public record GreatFaultProfile(DensityFunction noise, int minY, int maxY)
     private static final double MIN_GEOMETRY = -TOP_OFFSET + WALL_OFFSET - 5;
     private static final double MAX_GEOMETRY = -TOP_OFFSET + WALL_OFFSET + 6.25;
 
+    /** A negative upper bound at the junction stays negative through both vertical fades.
+     * Leave a block of slack for the float radius calculation used by the terrain graph. */
+    public boolean emptyInside(double farthestDistance) {
+        double radial = farthestDistance + 1 - HopperAbyssHole.abyssRadius() * .5;
+        return Math.max(-80, radial) / 16 + WALL_OFFSET - TOP_OFFSET + Math.max(0, noise.maxValue())
+                < 0;
+    }
+
     private double density(double sample, FunctionContext context) {
         int y = context.blockY();
         if (y <= minY) return -0.4;

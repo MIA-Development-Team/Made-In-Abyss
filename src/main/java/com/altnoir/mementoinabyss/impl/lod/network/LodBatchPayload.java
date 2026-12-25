@@ -2,6 +2,7 @@ package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
+import com.altnoir.mementoinabyss.impl.lod.LodLightLayers;
 import com.altnoir.mementoinabyss.impl.lod.LodQuality;
 import com.google.common.hash.Hashing;
 import java.nio.charset.StandardCharsets;
@@ -132,7 +133,7 @@ public record LodBatchPayload(
             this.quality = quality;
             minimum = LodQuality.minimum(quality);
             int level = LodClipmap.level(key);
-            if ((level == 0 && quality != minimum.uniform())
+            if ((level == 0 && (minimum == LodQuality.PREVIEW || quality != minimum.uniform()))
                     || level >= LodClipmap.LEVELS
                     || palette.length == 0
                     || palette.length > 4096
@@ -168,6 +169,10 @@ public record LodBatchPayload(
                             + light.length;
         }
 
+        public boolean preview(int octant) {
+            return ((quality >> (2 * octant)) & 3) == LodQuality.PREVIEW.ordinal();
+        }
+
         public void write(FriendlyByteBuf buffer) {
             buffer.writeLong(key);
             buffer.writeShort(quality);
@@ -183,10 +188,10 @@ public record LodBatchPayload(
         public boolean validFor(int minSection, int count) {
             int level = LodClipmap.level(key);
             int y = LodClipmap.y(key, minSection);
-            int planes = level == 0 ? ((y == 0 ? 1 : 0) + (y == count - 1 ? 1 : 0)) : 0;
+            int size = level == 0 ? LodLightLayers.packedSize(y, count) : 4096;
             return y >= 0
                     && y < Math.ceilDiv(count, 1 << level)
-                    && (light.length == 1 || light.length == 4096 + planes * 256);
+                    && (light.length == 1 || light.length == size);
         }
 
         public static Section read(FriendlyByteBuf buffer) {

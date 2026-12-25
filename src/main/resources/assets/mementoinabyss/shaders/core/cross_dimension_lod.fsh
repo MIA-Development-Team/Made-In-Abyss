@@ -409,6 +409,11 @@ uint trace(Ray ray, float first, float end, inout Cursor c, out int cell) {
                 if (float(h & 65535u) < smoothstep(0.80, 1.0, distanceRatio) * 65536.0) level++;
             }
         }
+        float detail = Sources[activeSource].detail.x;
+        if (level > 0 && detail > 0.0) {
+            vec2 world = vec2(c.block.xz + Grid.xy * 16);
+            if (dot(world, world) <= detail * detail) level = 0;
+        }
         ivec3 q = sectionAt(c.block, level);
         int pointer = lookup(q, level);
         int requested = level;
