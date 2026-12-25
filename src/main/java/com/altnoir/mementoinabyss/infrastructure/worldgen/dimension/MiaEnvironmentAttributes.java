@@ -13,7 +13,7 @@ import net.neoforged.neoforge.registries.DeferredRegister;
 public final class MiaEnvironmentAttributes {
     private static final DeferredRegister<EnvironmentAttribute<?>> ENVIRONMENT_ATTRIBUTES =
             DeferredRegister.create(Registries.ENVIRONMENT_ATTRIBUTE, MementoInAbyss.ID);
-    private static final VerticalBoundary UNSET = new VerticalBoundary(Level.OVERWORLD, 0.0);
+    private static final VerticalBoundary UNSET = new VerticalBoundary(Level.OVERWORLD);
 
     public static final EnvironmentAttribute<VerticalBoundary> VERTICAL_BELOW =
             boundary("vertical_below");

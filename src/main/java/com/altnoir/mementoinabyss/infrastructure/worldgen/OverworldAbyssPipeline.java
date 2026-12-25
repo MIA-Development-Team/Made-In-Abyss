@@ -17,6 +17,7 @@ import com.altnoir.mementoinabyss.mixin.worldgen.DensityGradientAccessor;
 import com.altnoir.mementoinabyss.mixin.worldgen.DensityInputAccessor;
 import com.altnoir.mementoinabyss.mixin.worldgen.DensityPairAccessor;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -68,13 +69,7 @@ public final class OverworldAbyssPipeline {
                     DensityFunctions.interpolated(DensityFunctions.blendDensity(originalSloped[0]));
             DensityFunction referenceHeight =
                     new OverworldAbyssSurface(
-                            DensityFunctions.add(
-                                    DensityFunctions.findTopSurface(
-                                            sampleGraph(originalRock, width, height),
-                                            DensityFunctions.constant(shape.maxY() - 1),
-                                            shape.minY(),
-                                            1),
-                                    DensityFunctions.constant(1)));
+                            sampleGraph(originalRock, width, height), shape.minY(), shape.maxY());
             terrain =
                     normalized.mapAll(
                             function -> {
@@ -225,14 +220,22 @@ public final class OverworldAbyssPipeline {
 
     /** NoiseInterpolator bypasses interpolation for SinglePointContext, so surface scans need this. */
     public static DensityFunction sampleGraph(DensityFunction graph, int width, int height) {
+        var columns = new HashMap<DensityFunction, OverworldAbyssSurface>();
         return graph.mapAll(
                 function -> {
                     if (function instanceof DensityFunctions.HolderHolder holder)
                         return holder.function().value();
-                    if (function instanceof DensityFunctions.MarkerOrMarked marker)
-                        return interpolated(marker)
-                                ? new OverworldAbyssInterpolated(marker.wrapped(), width, height)
-                                : marker.wrapped();
+                    if (function instanceof DensityFunctions.MarkerOrMarked marker) {
+                        DensityFunction input = marker.wrapped();
+                        if (interpolated(marker))
+                            return new OverworldAbyssInterpolated(input, width, height);
+                        // SinglePointContext bypasses vanilla's chunk caches. Keep the 2D
+                        // spline and climate samples across a vertical scan, at the exact X/Z.
+                        if (!(input instanceof OverworldAbyssSurface)
+                                && (isType(marker, "cache_2d") || isType(marker, "flat_cache")))
+                            return columns.computeIfAbsent(input, OverworldAbyssSurface::new);
+                        return input;
+                    }
                     return function;
                 });
     }

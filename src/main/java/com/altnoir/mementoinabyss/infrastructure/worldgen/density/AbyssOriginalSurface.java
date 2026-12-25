@@ -14,7 +14,4 @@ import org.jspecify.annotations.Nullable;
  */
 public interface AbyssOriginalSurface {
     @Nullable DensityFunction mia$originalPreliminarySurface();
-
-    /** Bridge onto {@code NoiseChunk.wrap}, which is protected and therefore not referenceable. */
-    DensityFunction mia$wrap(DensityFunction function);
 }

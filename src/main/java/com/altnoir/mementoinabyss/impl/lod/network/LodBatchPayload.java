@@ -1,9 +1,11 @@
 package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
+import com.altnoir.mementoinabyss.impl.lod.LodQuality;
 import com.google.common.hash.Hashing;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.zip.CRC32;
 import lombok.Getter;
@@ -13,100 +15,66 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.VarInt;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.Identifier;
 import net.minecraft.util.BitStorage;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.util.ZeroBitStorage;
-import org.jspecify.annotations.Nullable;
 
-/** One bounded part of an atomic column transfer. The last part also carries the commit marker. */
-public record LodBatchPayload(LodTransfer transfer, List<Section> sections, boolean commit)
+/** Independently applicable clipmap sections, grouped only to amortize packet overhead. */
+public record LodBatchPayload(
+        String linkId, long epoch, long id, int radius, List<Section> sections)
         implements CustomPacketPayload {
     public static final int MAX_ENCODED_BYTES = 32 * 1024;
     public static final int MAX_SECTIONS = 128;
     public static final Type<LodBatchPayload> TYPE =
-            new Type<>(
-                    Identifier.fromNamespaceAndPath(
-                            MementoInAbyss.ID, "cross_dimension_lod_batch"));
+            new Type<>(MementoInAbyss.asResource("lod_sections"));
     public static final StreamCodec<RegistryFriendlyByteBuf, LodBatchPayload> STREAM_CODEC =
             StreamCodec.ofMember(LodBatchPayload::encode, LodBatchPayload::decode);
 
     public LodBatchPayload {
-        if (sections.size() > MAX_SECTIONS
-                || sections.size() > transfer.updateCount()
-                || sections.isEmpty() && !commit) {
+        if (linkId.isBlank()
+                || linkId.length() > 256
+                || epoch <= 0
+                || id <= 0
+                || radius < 1
+                || radius > LodClipmap.MAX_RADIUS
+                || sections.isEmpty()
+                || sections.size() > MAX_SECTIONS)
             throw new IllegalArgumentException("Invalid LOD batch");
-        }
         sections = List.copyOf(sections);
-        boolean[] seen = new boolean[transfer.sectionCount()];
-        for (Section section : sections) {
-            int size = 16 / section.cellSize();
-            if (section.sectionY() >= seen.length
-                    || seen[section.sectionY()]
-                    || section.cellSize() != transfer.cells().get(section.sectionY())
-                    || section.revision() != transfer.targetRevision()
-                    || section.volume() != size * size * size
-                    || section.light.length != 1
-                            && section.light.length
-                                    != lightSize(size, section.sectionY, transfer.sectionCount())) {
-                throw new IllegalArgumentException("Invalid LOD batch section layout/revision");
-            }
-            seen[section.sectionY()] = true;
-        }
-        if (encodedSize(transfer, sections) > MAX_ENCODED_BYTES)
+        if (size(linkId, radius, sections) > MAX_ENCODED_BYTES)
             throw new IllegalArgumentException("Oversized LOD batch");
     }
 
-    /** Returns null when the remaining tick budget cannot fit the next section. Never exceeds either bound. */
-    public static @Nullable LodBatchPayload pack(
-            LodTransfer transfer, List<Section> updates, int offset, int byteBudget) {
-        if (updates.size() != transfer.updateCount() || offset < 0 || offset > updates.size()) {
-            throw new IllegalArgumentException("Invalid LOD batch cursor");
-        }
-        int limit = Math.min(byteBudget, MAX_ENCODED_BYTES);
-        // Reserve the largest possible section-count VarInt, including when crossing 127 entries.
-        int bytes = headerSize(transfer) + VarInt.getByteSize(MAX_SECTIONS);
-        if (bytes > limit) return null;
-        int end = offset;
-        while (end < updates.size() && end - offset < MAX_SECTIONS) {
-            int next = updates.get(end).encodedSize();
-            if (bytes + next > limit) break;
-            bytes += next;
-            end++;
-        }
-        if (end == offset && offset < updates.size()) return null;
-        return new LodBatchPayload(transfer, updates.subList(offset, end), end == updates.size());
+    public static int headerSize(String linkId, int radius, int count) {
+        int length = linkId.getBytes(StandardCharsets.UTF_8).length;
+        return VarInt.getByteSize(length)
+                + length
+                + 16
+                + VarInt.getByteSize(radius)
+                + VarInt.getByteSize(count)
+                + 4;
     }
 
-    /** Estimate the heap occupied by decoded sections in the receive queue. */
-    public int retainedBytes() {
-        int bytes = 128 + transfer.sectionCount() * Integer.BYTES;
-        for (var section : sections)
-            bytes +=
-                    168
-                            + section.light.length
-                            + section.palette().length * Integer.BYTES
-                            + section.indices.getRaw().length * Long.BYTES;
+    private static int size(String linkId, int radius, List<Section> sections) {
+        int bytes = headerSize(linkId, radius, sections.size());
+        for (var section : sections) bytes += section.encodedSize;
         return bytes;
     }
 
     public int encodedSize() {
-        return encodedSize(transfer, sections);
+        return size(linkId, radius, sections);
     }
 
-    private static int encodedSize(LodTransfer t, List<Section> sections) {
-        int bytes = headerSize(t) + VarInt.getByteSize(sections.size());
-        for (Section section : sections) bytes += section.encodedSize();
+    public int retainedBytes() {
+        int bytes = 128;
+        for (var section : sections)
+            bytes +=
+                    168
+                            + section.biomes.length * Integer.BYTES
+                            + section.light.length
+                            + section.palette.length * Integer.BYTES
+                            + section.indices.getRaw().length * Long.BYTES;
         return bytes;
-    }
-
-    private static int headerSize(LodTransfer t) {
-        return t.encodedSize() + 1 + 4; // commit and CRC
-    }
-
-    // YZX volume, then the exterior bottom/top plane on the two dimension boundaries.
-    private static int lightSize(int width, int section, int count) {
-        return width * width * (width + (section == 0 ? 1 : 0) + (section == count - 1 ? 1 : 0));
     }
 
     private static int checksum(RegistryFriendlyByteBuf buffer, int start, int end) {
@@ -117,8 +85,10 @@ public record LodBatchPayload(LodTransfer transfer, List<Section> sections, bool
 
     private void encode(RegistryFriendlyByteBuf buffer) {
         int start = buffer.writerIndex();
-        transfer.encode(buffer);
-        buffer.writeBoolean(commit);
+        buffer.writeUtf(linkId, 256);
+        buffer.writeLong(epoch);
+        buffer.writeLong(id);
+        buffer.writeVarInt(radius);
         buffer.writeVarInt(sections.size());
         for (Section section : sections) section.write(buffer);
         buffer.writeInt(checksum(buffer, start, buffer.writerIndex()));
@@ -128,60 +98,55 @@ public record LodBatchPayload(LodTransfer transfer, List<Section> sections, bool
         if (buffer.readableBytes() > MAX_ENCODED_BYTES)
             throw new IllegalArgumentException("Oversized LOD batch");
         int start = buffer.readerIndex();
-        var transfer = LodTransfer.decode(buffer);
-        boolean commit = buffer.readBoolean();
-        int count = buffer.readVarInt();
-        if (count < 0
-                || count > MAX_SECTIONS
-                || count > transfer.updateCount()
-                || count == 0 && !commit) {
+        String link = buffer.readUtf(256);
+        long epoch = buffer.readLong(), id = buffer.readLong();
+        int radius = buffer.readVarInt(), count = buffer.readVarInt();
+        if (count < 1 || count > MAX_SECTIONS)
             throw new IllegalArgumentException("Invalid LOD batch count");
-        }
         List<Section> sections = new ArrayList<>(count);
-        for (int n = 0; n < count; n++) {
-            sections.add(Section.read(buffer, transfer.cells()));
-        }
+        for (int i = 0; i < count; i++) sections.add(Section.read(buffer));
         if (buffer.readableBytes() != Integer.BYTES
                 || checksum(buffer, start, buffer.readerIndex()) != buffer.readInt())
             throw new IllegalArgumentException("Invalid LOD batch length or checksum");
-        return new LodBatchPayload(transfer, sections, commit);
+        return new LodBatchPayload(link, epoch, id, radius, sections);
     }
 
-    /** Native YZX order (X fastest). Palette values are state IDs, with zero denoting air. */
+    /** Native YZX order (X fastest). The palette holds block IDs or LodFluid entries. Zero is air. */
     @Accessors(fluent = true)
     public static final class Section {
-        @Getter private final int sectionY, biome, cellSize;
-        @Getter private final long revision;
-        @Getter private final int[] palette;
+        @Getter private final long key;
+        private volatile long hash;
+        @Getter private final int[] palette, biomes;
         @Getter private final BitStorage indices;
         @Getter private final byte[] light;
-        @Getter private final int encodedSize;
+        @Getter private final int encodedSize, quality;
+        @Getter private final LodQuality minimum;
 
         public Section(
-                int sectionY,
-                long revision,
-                int biome,
+                long key,
+                int[] biomes,
                 int[] palette,
                 BitStorage indices,
-                byte[] light) {
-            if (sectionY < 0
-                    || sectionY >= 1024
-                    || revision <= 0
-                    || biome < 0
+                byte[] light,
+                int quality) {
+            this.quality = quality;
+            minimum = LodQuality.minimum(quality);
+            int level = LodClipmap.level(key);
+            if ((level == 0 && quality != minimum.uniform())
+                    || level >= LodClipmap.LEVELS
                     || palette.length == 0
+                    || palette.length > 4096
+                    || indices.getSize() != 4096
+                    || indices.getBits() != 32 - Integer.numberOfLeadingZeros(palette.length - 1)
+                    || (biomes.length != 1 && biomes.length != 64)
                     || light.length < 1
-                    || light.length > 4608
-                    || indices.getSize() < palette.length
-                    || indices.getSize() > 4096
-                    || indices.getBits()
-                            != Integer.SIZE - Integer.numberOfLeadingZeros(palette.length - 1)) {
+                    || light.length > 4608)
                 throw new IllegalArgumentException("Invalid LOD section");
+            int bytes = Long.BYTES + Short.BYTES + 1 + VarInt.getByteSize(palette.length);
+            for (int id : biomes) {
+                if (id < 0) throw new IllegalArgumentException("Invalid biome");
+                bytes += VarInt.getByteSize(id);
             }
-            int bytes =
-                    VarInt.getByteSize(sectionY)
-                            + Long.BYTES
-                            + VarInt.getByteSize(biome)
-                            + VarInt.getByteSize(palette.length);
             for (int state : palette) {
                 if (state < 0) throw new IllegalArgumentException("Negative block state");
                 bytes += VarInt.getByteSize(state);
@@ -191,44 +156,49 @@ public record LodBatchPayload(LodTransfer transfer, List<Section> sections, bool
                     if (indices.get(i) >= palette.length)
                         throw new IllegalArgumentException("Invalid LOD palette index");
             }
-            this.cellSize =
-                    switch (indices.getSize()) {
-                        case 4096 -> 1;
-                        case 512 -> 2;
-                        case 64 -> 4;
-                        case 8 -> 8;
-                        case 1 -> 16;
-                        default -> throw new IllegalArgumentException("Invalid LOD section volume");
-                    };
-            this.sectionY = sectionY;
-            this.biome = biome;
-            this.revision = revision;
+            this.key = key;
+            this.biomes = biomes;
             this.palette = palette;
             this.indices = indices;
             this.light = light;
-            this.encodedSize = bytes + indices.getRaw().length * Long.BYTES + 1 + light.length;
+            this.encodedSize =
+                    bytes
+                            + indices.getRaw().length * Long.BYTES
+                            + VarInt.getByteSize(light.length)
+                            + light.length;
         }
 
         public void write(FriendlyByteBuf buffer) {
-            buffer.writeVarInt(sectionY);
-            buffer.writeLong(revision);
-            buffer.writeVarInt(biome);
+            buffer.writeLong(key);
+            buffer.writeShort(quality);
+            buffer.writeByte(biomes.length);
+            for (int id : biomes) buffer.writeVarInt(id);
             buffer.writeVarInt(palette.length);
             for (int state : palette) buffer.writeVarInt(state);
             for (long word : indices.getRaw()) buffer.writeLong(word);
-            buffer.writeBoolean(light.length == 1);
+            buffer.writeVarInt(light.length);
             buffer.writeBytes(light);
         }
 
-        public static Section read(FriendlyByteBuf buffer, List<Integer> cells) {
-            int index = buffer.readVarInt();
-            long revision = buffer.readLong();
-            int biome = buffer.readVarInt();
+        public boolean validFor(int minSection, int count) {
+            int level = LodClipmap.level(key);
+            int y = LodClipmap.y(key, minSection);
+            int planes = level == 0 ? ((y == 0 ? 1 : 0) + (y == count - 1 ? 1 : 0)) : 0;
+            return y >= 0
+                    && y < Math.ceilDiv(count, 1 << level)
+                    && (light.length == 1 || light.length == 4096 + planes * 256);
+        }
+
+        public static Section read(FriendlyByteBuf buffer) {
+            long key = buffer.readLong();
+            int quality = buffer.readUnsignedShort();
+            int count = buffer.readUnsignedByte();
+            if (count != 1 && count != 64)
+                throw new IllegalArgumentException("Invalid biome count");
+            int[] biomes = new int[count];
+            for (int i = 0; i < count; i++) biomes[i] = buffer.readVarInt();
             int paletteSize = buffer.readVarInt();
-            if (index < 0 || index >= cells.size() || cells.get(index) == 0)
-                throw new IllegalArgumentException("Invalid LOD section index");
-            int size = 16 / cells.get(index);
-            int volume = size * size * size;
+            int volume = 4096;
             if (paletteSize <= 0 || paletteSize > volume) {
                 throw new IllegalArgumentException("Invalid LOD section header");
             }
@@ -239,25 +209,30 @@ public record LodBatchPayload(LodTransfer transfer, List<Section> sections, bool
                     bits == 0 ? new ZeroBitStorage(volume) : new SimpleBitStorage(bits, volume);
             long[] raw = indices.getRaw();
             for (int i = 0; i < raw.length; i++) raw[i] = buffer.readLong();
-            int sizeBytes = buffer.readBoolean() ? 1 : lightSize(size, index, cells.size());
+            int sizeBytes = buffer.readVarInt();
+            if (sizeBytes < 1 || sizeBytes > 4608)
+                throw new IllegalArgumentException("Invalid LOD light volume");
             byte[] light = new byte[sizeBytes];
             buffer.readBytes(light);
-            return new Section(index, revision, biome, palette, indices, light);
+            return new Section(key, biomes, palette, indices, light, quality);
         }
 
-        /** Zero is reserved for a cache miss. Revisions are local to a server session. */
+        /** Zero is reserved for a cache miss. */
         public long contentHash() {
-            var hash =
+            if (hash != 0) return hash;
+            var digest =
                     Hashing.murmur3_128()
                             .newHasher()
-                            .putInt(sectionY)
-                            .putInt(cellSize)
-                            .putInt(biome)
+                            .putLong(key)
+                            .putInt(quality)
+                            .putInt(biomes.length)
                             .putInt(palette.length);
-            for (int state : palette) hash.putInt(state);
-            for (long word : indices.getRaw()) hash.putLong(word);
-            long value = hash.putBytes(light).hash().asLong();
-            return value == 0 ? 1 : value;
+            for (int sample : biomes) digest.putInt(sample);
+            for (int state : palette) digest.putInt(state);
+            for (long word : indices.getRaw()) digest.putLong(word);
+            long value = digest.putBytes(light).hash().asLong();
+            hash = value == 0 ? 1 : value;
+            return hash;
         }
 
         public boolean uniformLight() {
@@ -268,22 +243,8 @@ public record LodBatchPayload(LodTransfer transfer, List<Section> sections, bool
             return light[uniformLight() ? 0 : index] & 255;
         }
 
-        public int volume() {
-            return indices.getSize();
-        }
-
         public int index(int i) {
             return indices.get(i);
-        }
-
-        public boolean sameContent(Section other) {
-            return sectionY == other.sectionY
-                    && biome == other.biome
-                    && revision == other.revision
-                    && Arrays.equals(palette, other.palette)
-                    && Arrays.equals(light, other.light)
-                    && volume() == other.volume()
-                    && Arrays.equals(indices.getRaw(), other.indices.getRaw());
         }
     }
 

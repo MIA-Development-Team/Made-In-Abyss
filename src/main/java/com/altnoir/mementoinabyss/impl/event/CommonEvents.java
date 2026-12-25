@@ -25,7 +25,6 @@ import net.neoforged.neoforge.event.OnDatapackSyncEvent;
 import net.neoforged.neoforge.event.entity.player.CriticalHitEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
-import net.neoforged.neoforge.event.level.ChunkDataEvent;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
@@ -104,18 +103,8 @@ public final class CommonEvents {
     }
 
     @SubscribeEvent
-    public static void onChunkUnload(ChunkEvent.Unload event) {
-        if (event.getLevel() instanceof ServerLevel level) {
-            LevelChunk chunk = event.getChunk();
-            LodServer.invalidate(level, chunk.getPos());
-        }
-    }
-
-    @SubscribeEvent
-    public static void onChunkSave(ChunkDataEvent.Save event) {
-        if (event.getLevel() instanceof ServerLevel level) {
-            LodServer.invalidate(level, event.getChunk().getPos());
-        }
+    public static void onCommands(net.neoforged.neoforge.event.RegisterCommandsEvent event) {
+        LodServer.registerCommands(event.getDispatcher());
     }
 
     @SubscribeEvent

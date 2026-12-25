@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
 import java.util.ArrayList;
@@ -27,7 +28,7 @@ public record LodViewPayload(String linkId, long sequence, int radius, LodView v
                 || linkId.length() > 256
                 || sequence <= 0
                 || radius < 16
-                || radius > 2048
+                || radius > LodClipmap.MAX_RADIUS
                 || radius % 16 != 0) {
             throw new IllegalArgumentException("Invalid LOD view update");
         }

@@ -83,10 +83,24 @@ public record AbyssSeamDensity(
 
     @Override
     public void fillArray(double[] output, ContextProvider provider) {
-        input.fillArray(output, provider);
-        for (int i = 0; i < output.length; i++) {
-            var context = provider.forIndex(i);
-            output[i] = constrain(output[i], context, weight(context));
+        // Most cells miss the seam. Only gather weights once the first overlap is found.
+        int start = 0;
+        while (start < output.length && weight(provider.forIndex(start)) == 0) start++;
+        if (start == output.length) {
+            input.fillArray(output, provider);
+            return;
+        }
+        try (var buffer = DensityBuffer.take(output.length)) {
+            double[] weights = buffer.values;
+            boolean original = start > 0;
+            for (int i = start; i < output.length; i++) {
+                weights[i] = weight(provider.forIndex(i));
+                original |= weights[i] < 1;
+            }
+            if (original) input.fillArray(output, provider);
+            for (int i = start; i < output.length; i++)
+                if (weights[i] != 0)
+                    output[i] = constrain(output[i], provider.forIndex(i), weights[i]);
         }
     }
 
@@ -95,7 +109,9 @@ public record AbyssSeamDensity(
         return visitor.apply(
                 new AbyssSeamDensity(
                         (SharedAbyssWall) wall.mapAll(visitor),
-                        input.mapAll(visitor),
+                        overworld
+                                ? input.mapAll(visitor)
+                                : DensityGraphNode.mapGraph(input, visitor),
                         boundaryY,
                         overworld));
     }

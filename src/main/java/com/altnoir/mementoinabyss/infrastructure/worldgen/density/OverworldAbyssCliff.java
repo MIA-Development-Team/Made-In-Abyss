@@ -52,10 +52,12 @@ public record OverworldAbyssCliff(
     }
 
     private double constrain(double original, FunctionContext context) {
+        if (context.blockY() >= TRANSITION_TOP) return original;
+        double blockX = context.blockX(), blockZ = context.blockZ();
+        double limit = shape.radius() + (sharedWall.isPresent() ? 64 : BAND);
+        if (blockX * blockX + blockZ * blockZ >= limit * limit) return original;
         double distance = shape.distance(context.blockX(), context.blockZ());
         if (sharedWall.isPresent()) {
-            if (distance >= shape.radius() + 64 || context.blockY() >= TRANSITION_TOP)
-                return original;
             double fade =
                     1
                             - OverworldAbyssShape.smooth(
@@ -74,9 +76,7 @@ public record OverworldAbyssCliff(
             double processed = d / 2 - d * d * d / 24;
             return Math.min(original, processed);
         }
-        if (distance <= shape.radius()
-                || distance >= shape.radius() + BAND
-                || context.blockY() >= TRANSITION_TOP) return original;
+        if (distance <= shape.radius()) return original;
         double fade =
                 1
                         - OverworldAbyssShape.smooth(

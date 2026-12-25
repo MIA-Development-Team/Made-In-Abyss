@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.compat.sodium;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import me.fzzyhmstrs.fzzy_config.validation.number.ValidatedInt;
 import net.caffeinemc.mods.sodium.api.config.ConfigEntryPoint;
 import net.caffeinemc.mods.sodium.api.config.ConfigEntryPointForge;
@@ -47,7 +48,7 @@ public final class SodiumConfigEntryPoint implements ConfigEntryPoint {
                                         config.crossDimensionLodViewDistance,
                                         32,
                                         16,
-                                        128,
+                                        LodClipmap.MAX_CHUNKS,
                                         units("chunks")));
 
         builder.registerOwnModOptions()

@@ -5,8 +5,16 @@ import org.jspecify.annotations.Nullable;
 
 /** Immutable camera-relative side planes plus screen scale. Independent of Minecraft/world access. */
 public record LodView(double x, double y, double z, double pixelScale, List<Plane> planes) {
-    public static final double TARGET_CELL_PIXELS = 4;
-    public static final double GUARD_BLOCKS = 48;
+    public static final double TARGET_CELL_PIXELS = 2;
+    public static final double GUARD_BLOCKS = 96;
+
+    // Quantize projection changes to avoid re-planning on every FOV animation frame.
+    public int base() {
+        return Math.clamp(
+                (int) Math.round(2 * pixelScale / TARGET_CELL_PIXELS / 32) * 32,
+                LodClipmap.MIN_BASE,
+                LodClipmap.BASE);
+    }
 
     public LodView {
         if (!Double.isFinite(x)
@@ -43,26 +51,18 @@ public record LodView(double x, double y, double z, double pixelScale, List<Plan
         return dx * dx + dy * dy + dz * dz;
     }
 
-    public boolean visible(
-            double minX,
-            double minY,
-            double minZ,
-            double maxX,
-            double maxY,
-            double maxZ,
-            double margin) {
+    /** 0 inside the frustum, 1 in the prefetch margin, 2 outside both. */
+    public int band(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        int band = 0;
         for (Plane p : planes) {
             double px = (p.x >= 0 ? maxX : minX) - x;
             double py = (p.y >= 0 ? maxY : minY) - y;
             double pz = (p.z >= 0 ? maxZ : minZ) - z;
-            if (p.x * px + p.y * py + p.z * pz + p.w < -margin) return false;
+            double side = p.x * px + p.y * py + p.z * pz + p.w;
+            if (side < -GUARD_BLOCKS) return 2;
+            if (side < 0) band = 1;
         }
-        return true;
-    }
-
-    public int band(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
-        if (visible(minX, minY, minZ, maxX, maxY, maxZ, 0)) return 0;
-        return visible(minX, minY, minZ, maxX, maxY, maxZ, GUARD_BLOCKS) ? 1 : 2;
+        return band;
     }
 
     /** Conservative bounds for a whole source dimension, before copying the scene depth. */
@@ -70,26 +70,17 @@ public record LodView(double x, double y, double z, double pixelScale, List<Plan
         double dy = Math.max(0, Math.max(minY - y, y - maxY));
         if (dy >= radius) return false;
         double r = Math.sqrt((double) radius * radius - dy * dy);
-        return visible(x - r, minY, z - r, x + r, maxY, z + r, GUARD_BLOCKS);
-    }
-
-    /** Request detail before the GPU needs it. Release it later to avoid network churn. */
-    public int requestedCell(double distanceSquared, int previous) {
-        double distance = Math.max(0, Math.sqrt(distanceSquared) - GUARD_BLOCKS);
-        double limit = distance * TARGET_CELL_PIXELS / pixelScale;
-        int cell = 16;
-        while (cell > 1 && cell > limit) cell >>= 1;
-        if (previous != 0 && cell > previous && cell > limit * .85) cell >>= 1;
-        return cell;
+        return band(x - r, minY, z - r, x + r, maxY, z + r) != 2;
     }
 
     public boolean materiallyDifferent(@Nullable LodView other) {
         if (other == null
-                || squared(x - other.x, y - other.y, z - other.z) >= 4
+                || base() != other.base()
+                || squared(x - other.x, y - other.y, z - other.z) >= 64
                 || Math.abs(pixelScale - other.pixelScale) > pixelScale * .03) return true;
         for (int i = 0; i < 4; i++) {
             Plane a = planes.get(i), b = other.planes.get(i);
-            if (squared(a.x - b.x, a.y - b.y, a.z - b.z) > .0004 || Math.abs(a.w - b.w) > 1)
+            if (squared(a.x - b.x, a.y - b.y, a.z - b.z) > .0025 || Math.abs(a.w - b.w) > 1)
                 return true;
         }
         return false;

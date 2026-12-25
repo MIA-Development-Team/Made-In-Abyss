@@ -4,7 +4,6 @@ import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.client.render.BiomeAmbientLightRenderer;
 import com.altnoir.mementoinabyss.client.render.TheAbyssFogRenderer;
 import com.altnoir.mementoinabyss.client.render.sky.EnvironmentCubeSkyboxRenderer;
-import com.altnoir.mementoinabyss.client.screen.SeamlessLevelLoadingScreen;
 import com.altnoir.mementoinabyss.client.tooltip.ArtifactEnhancementMaterialTooltip;
 import com.altnoir.mementoinabyss.client.tooltip.CuriosSlotTooltip;
 import com.altnoir.mementoinabyss.client.tooltip.TooltipModifierRegistry;
@@ -28,7 +27,6 @@ import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
 import com.altnoir.mementoinabyss.impl.lod.network.LodDebugPayload;
 import com.altnoir.mementoinabyss.impl.rope.minecraft.RopeClimbing;
-import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaDimensions;
 import com.altnoir.mementoinabyss.init.MiaBlocks;
 import com.altnoir.mementoinabyss.init.MiaDataComponents;
 import com.altnoir.mementoinabyss.init.MiaMenus;
@@ -52,7 +50,6 @@ import net.neoforged.neoforge.client.event.RecipesReceivedEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 import net.neoforged.neoforge.client.event.RegisterCustomEnvironmentEffectRendererEvent;
 import net.neoforged.neoforge.client.event.RegisterDebugEntriesEvent;
-import net.neoforged.neoforge.client.event.RegisterDimensionTransitionScreenEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
@@ -118,19 +115,6 @@ public final class ClientEvent {
     @SubscribeEvent
     public static void renderLod(RenderLevelStageEvent.AfterOpaqueBlocks event) {
         LodRenderer.render(event);
-    }
-
-    @SubscribeEvent
-    public static void registerDimensionTransitionScreens(
-            RegisterDimensionTransitionScreenEvent event) {
-        event.registerConditionalEffect(
-                MiaDimensions.THE_ABYSS_LEVEL,
-                MiaDimensions.GREAT_FAULT_LEVEL,
-                SeamlessLevelLoadingScreen::new);
-        event.registerConditionalEffect(
-                MiaDimensions.GREAT_FAULT_LEVEL,
-                MiaDimensions.THE_ABYSS_LEVEL,
-                SeamlessLevelLoadingScreen::new);
     }
 
     @SubscribeEvent

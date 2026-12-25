@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.infrastructure.config;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import me.fzzyhmstrs.fzzy_config.annotations.NonSync;
 import me.fzzyhmstrs.fzzy_config.api.FileType;
 import me.fzzyhmstrs.fzzy_config.api.SaveType;
@@ -44,7 +45,7 @@ public class MiaConfigs extends Config {
 
         @ConfigGroup.Pop
         public ValidatedInt crossDimensionLodViewDistance =
-                new ValidatedInt(32, 128, 16, ValidatedInt.WidgetType.TEXTBOX);
+                new ValidatedInt(32, LodClipmap.MAX_CHUNKS, 16, ValidatedInt.WidgetType.TEXTBOX);
     }
 
     public static class GamePlaySection extends ConfigSection {

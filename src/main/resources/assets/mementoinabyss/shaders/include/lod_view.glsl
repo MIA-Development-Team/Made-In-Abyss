@@ -1,6 +1,12 @@
+struct LodSource {
+    vec4 eye;       // Relative to aligned origin XZ and displayed source floor, w = radius.
+    ivec4 info;     // Height, mask offset (uvec2), tint offset (uint), available levels.
+    ivec4 base;     // Section, stack word, brick word and material layer offsets.
+};
+
 layout(std140) uniform LodView {
     mat4 ViewRotation;
-    vec4 Eye;          // Relative to the camera chunk XZ and displayed source floor, w = radius.
-    ivec4 Grid;        // Camera chunk XZ, source height, directory side.
-    vec4 Settings;     // Target cell pixels, clip-space Z in [0,1], ambient occlusion enabled.
+    ivec4 Camera;      // Aligned origin chunk XZ, directory side, visible sources.
+    vec4 Settings;     // Projected first transition distance, clip-space Z in [0,1], ambient occlusion, biome blend radius.
+    LodSource Sources[3]; // Bottom to top, disjoint vertical intervals.
 };

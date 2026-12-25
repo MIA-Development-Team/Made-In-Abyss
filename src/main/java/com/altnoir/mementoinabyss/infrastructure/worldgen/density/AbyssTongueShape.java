@@ -29,8 +29,8 @@ public final class AbyssTongueShape {
     private final NormalNoise detail;
     private final NormalNoise sideDetail;
     private final Map<Curve, Tip> tips;
-    private final ThreadLocal<Column[]> columns =
-            ThreadLocal.withInitial(() -> new Column[CACHE_SIZE]);
+    private final ThreadLocal<AbyssColumns<Column>> columns =
+            ThreadLocal.withInitial(() -> new AbyssColumns<>(CACHE_SIZE));
 
     private record Curve(
             double angle,
@@ -215,10 +215,10 @@ public final class AbyssTongueShape {
     }
 
     private Column column(int x, int z) {
-        int index = (x & 31) | ((z & 31) << 5);
-        Column[] cache = columns.get();
-        Column column = cache[index];
-        if (column != null && column.x == x && column.z == z) return column;
+        long key = AbyssColumns.key(x, z);
+        var cache = columns.get();
+        Column column = cache.get(key);
+        if (column != null) return column;
         double distance = Math.hypot(x, z), angle = Math.atan2(z, x);
         int sector =
                 (int) Math.floor((angle < 0 ? angle + Math.TAU : angle) * SECTORS / Math.TAU)
@@ -258,7 +258,7 @@ public final class AbyssTongueShape {
                         ribbons.toArray(Ribbon[]::new),
                         attachments.toArray(Attachment[]::new),
                         sideNoise);
-        cache[index] = column;
+        cache.put(key, column);
         return column;
     }
 

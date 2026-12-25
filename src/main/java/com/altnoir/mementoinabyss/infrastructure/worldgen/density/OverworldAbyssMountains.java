@@ -1,7 +1,6 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
-import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
 import net.minecraft.world.level.levelgen.synth.NormalNoise;
 
@@ -13,8 +12,8 @@ public final class OverworldAbyssMountains {
 
     private final OverworldAbyssShape shape;
     private final NormalNoise warpX, warpZ, ridge, peaks, valleys, branches, branchDetail;
-    private final ThreadLocal<Long2ObjectLinkedOpenHashMap<Sample>> columns =
-            ThreadLocal.withInitial(() -> new Long2ObjectLinkedOpenHashMap<>(1024));
+    private final ThreadLocal<AbyssColumns<Sample>> columns =
+            ThreadLocal.withInitial(() -> new AbyssColumns<>(1024));
 
     OverworldAbyssMountains(OverworldAbyssShape shape) {
         this.shape = shape;
@@ -35,11 +34,10 @@ public final class OverworldAbyssMountains {
 
     public Sample sample(int x, int z) {
         var cache = columns.get();
-        long key = ((long) x << 32) ^ (z & 0xffffffffL);
+        long key = AbyssColumns.key(x, z);
         Sample cached = cache.get(key);
         if (cached != null) return cached;
         Sample result = compute(x, z);
-        if (cache.size() >= 1024) cache.removeFirst();
         cache.put(key, result);
         return result;
     }

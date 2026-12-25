@@ -2,7 +2,6 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.LodReceiptPayload;
-import com.altnoir.mementoinabyss.impl.lod.network.LodTransfer;
 import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -13,7 +12,7 @@ final class LodIngress {
     private final int capacity;
     private final int byteCapacity, retainedCapacity;
     private final ArrayDeque<Entry> packets = new ArrayDeque<>();
-    private final Map<Long, LodTransfer> rejected = new LinkedHashMap<>();
+    private final Map<Long, LodReceiptPayload> rejected = new LinkedHashMap<>();
     private int bytes, retainedBytes;
     private long epoch;
     private boolean reset;
@@ -39,15 +38,16 @@ final class LodIngress {
     }
 
     synchronized void offer(LodBatchPayload payload, boolean local) {
-        var transfer = payload.transfer();
-        if (!begin(transfer.streamEpoch())) return;
+
+        if (!begin(payload.epoch())) return;
         int size = payload.encodedSize();
         int retained = payload.retainedBytes();
         // Local packets bypass serialization. Keep both packet count and heap bounds.
         if (packets.size() >= capacity
                 || (!local && size > byteCapacity - bytes)
                 || retained > retainedCapacity - retainedBytes) {
-            if (rejected.size() < 64) rejected.put(transfer.transferId(), transfer);
+            if (rejected.size() < 64)
+                rejected.put(payload.id(), LodReceiptPayload.of(payload, false));
             return; // Server ACK timeout is the safety net if the overflow mailbox also fills.
         }
         packets.addLast(new Entry(payload, size, retained));
@@ -75,9 +75,9 @@ final class LodIngress {
     synchronized @Nullable LodReceiptPayload pollRejected() {
         var iterator = rejected.values().iterator();
         if (!iterator.hasNext()) return null;
-        var transfer = iterator.next();
+        var receipt = iterator.next();
         iterator.remove();
-        return LodReceiptPayload.of(transfer, LodReceiptPayload.RESYNC);
+        return receipt;
     }
 
     synchronized int size() {

@@ -31,13 +31,33 @@ public record LodLink(
         MiaHeight sourceHeight,
         DimensionType sourceType,
         int displayYOffset) {
-    public static Optional<LodLink> forTarget(Level viewer) {
-        return forTarget(viewer.registryAccess(), viewer.dimension(), viewer.dimensionType());
+    public static final int CAPTURE_RADIUS = 6;
+
+    public static LodLink local(Level level) {
+        return new LodLink(
+                level.dimension().identifier().withPrefix("local/"),
+                level.dimension(),
+                level.dimension(),
+                MiaHeight.create(level.getMinY(), level.getHeight()),
+                level.dimensionType(),
+                0);
     }
 
-    static Optional<LodLink> forTarget(
-            RegistryAccess registries, ResourceKey<Level> target, DimensionType targetType) {
-        return forTargets(registries, target, targetType).stream().findFirst();
+    public boolean local() {
+        return source.equals(target);
+    }
+
+    public double sourceY(double y) {
+        return VerticalDimensionCoordinates.sourceY(y, displayYOffset);
+    }
+
+    /** Local terrain is always available, even outside a vertical connection. */
+    public static List<LodLink> views(Level viewer, boolean connected) {
+        if (!connected) return List.of(local(viewer));
+        var result = new ArrayList<LodLink>();
+        result.add(local(viewer));
+        result.addAll(forTargets(viewer));
+        return List.copyOf(result);
     }
 
     public static List<LodLink> forTargets(Level viewer) {
@@ -74,13 +94,13 @@ public record LodLink(
                             registries,
                             target,
                             targetType,
-                            new VerticalBoundary(MiaDimensions.THE_ABYSS_LEVEL, 0.0),
+                            new VerticalBoundary(MiaDimensions.THE_ABYSS_LEVEL),
                             true)
                     .ifPresent(links::add);
         }
         if (target.equals(MiaDimensions.THE_ABYSS_LEVEL)
                 && !attributes.contains(MiaEnvironmentAttributes.VERTICAL_ABOVE)) {
-            resolve(registries, target, targetType, new VerticalBoundary(Level.OVERWORLD, 0), false)
+            resolve(registries, target, targetType, new VerticalBoundary(Level.OVERWORLD), false)
                     .ifPresent(links::add);
         }
         return List.copyOf(links);

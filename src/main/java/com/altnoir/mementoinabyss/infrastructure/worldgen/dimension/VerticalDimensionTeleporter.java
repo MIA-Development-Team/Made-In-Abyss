@@ -1,196 +1,135 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.dimension;
 
-import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.impl.lod.LodLink;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.OverworldAbyss;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import net.minecraft.resources.ResourceKey;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.util.Mth;
-import net.minecraft.world.attribute.EnvironmentAttribute;
-import net.minecraft.world.attribute.EnvironmentAttributeMap;
+import net.minecraft.world.entity.Relative;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.Vec3;
 
+/** Use the exact boundary planes used by the LOD renderer. */
 public final class VerticalDimensionTeleporter {
-    private static final int TELEPORT_COOLDOWN_TICKS = 20;
-    private static final double MAX_HORIZONTAL_COORDINATE = 29_999_872.0;
-    private static final Map<UUID, Integer> COOLDOWNS = new HashMap<>();
+    private static final int RADIUS = 1;
+    private static final double LIMIT = 29_999_872.0;
+    private static final Set<Relative> KEEP_VELOCITY =
+            Set.of(Relative.DELTA_X, Relative.DELTA_Y, Relative.DELTA_Z);
+    private static final Map<UUID, Crossing> waiting = new HashMap<>();
+
+    // Only needed if the player outruns generation. Retain the actual overshoot and velocity.
+    private record Crossing(ServerLevel source, ServerLevel destination, double y, Vec3 velocity) {}
 
     public static void tick(MinecraftServer server) {
-        int tick = server.getTickCount();
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-            if (!player.isAlive() || player.isRemoved()) continue;
-            Integer allowedAt = COOLDOWNS.get(player.getUUID());
-            if (allowedAt != null) {
-                if (tick < allowedAt) continue;
-                COOLDOWNS.remove(player.getUUID());
-            }
-
-            DimensionType type = player.level().dimensionType();
-            EnvironmentAttributeMap attributes = type.attributes();
-            int maxY = type.minY() + type.height();
-            if (attributes.contains(MiaEnvironmentAttributes.VERTICAL_BELOW)
-                    && player.getY() < type.minY()) {
-                VerticalBoundary below =
-                        boundary(attributes, MiaEnvironmentAttributes.VERTICAL_BELOW);
-                ServerLevel destination = server.getLevel(below.dimension());
-                if (destination == null) continue;
-                int destinationMaxY =
-                        destination.dimensionType().minY() + destination.dimensionType().height();
-                teleport(player, destination, destinationMaxY - below.entryOffset(), tick);
-                continue;
-            }
-
-            if (!attributes.contains(MiaEnvironmentAttributes.VERTICAL_BELOW)
-                    && !attributes.contains(MiaEnvironmentAttributes.VERTICAL_ABOVE)
-                    && canEnterOverworldAbyss(
-                            player.level().dimension(),
-                            MementoInAbyss.CONFIGS.worldGenSection.overworldAbyssEnabled.get(),
-                            player.getX(),
-                            player.getY(),
-                            player.getZ(),
-                            type.minY(),
-                            OverworldAbyss.configuredRadius())) {
-                ServerLevel destination = server.getLevel(MiaDimensions.THE_ABYSS_LEVEL);
-                if (destination == null) continue;
-                int destinationMaxY =
-                        destination.dimensionType().minY() + destination.dimensionType().height();
-                teleport(
-                        player,
-                        destination,
-                        new Vec3(
-                                player.getX(),
-                                abyssDestinationY(player.getY(), type.minY(), destinationMaxY),
-                                player.getZ()),
-                        tick);
-                continue;
-            }
-
-            if (attributes.contains(MiaEnvironmentAttributes.VERTICAL_ABOVE)
-                    && player.getY() >= maxY) {
-                VerticalBoundary above =
-                        boundary(attributes, MiaEnvironmentAttributes.VERTICAL_ABOVE);
-                ServerLevel destination = server.getLevel(above.dimension());
-                if (destination == null) continue;
-                boolean central = centralOverworldLink(player.level().dimension(), above);
-                if (central
+            Crossing pending = waiting.remove(player.getUUID());
+            if (!player.isAlive() || player.isRemoved() || player.isChangingDimension()) continue;
+            var level = player.level();
+            if (!LodLink.activeAt(level, player.getX(), player.getZ())) continue;
+            for (var link : LodLink.forTargets(level)) {
+                boolean below =
+                        link.sourceHeight().maxY() + link.displayYOffset() == level.getMinY();
+                int boundary = below ? level.getMinY() : level.getMinY() + level.getHeight();
+                double distance = below ? player.getY() - boundary : boundary - player.getY();
+                Vec3 motion = player.getKnownMovement();
+                double speed = below ? -motion.y : motion.y;
+                if (distance > Math.clamp(speed * 40, 64, 256)) continue;
+                if (link.source().equals(Level.OVERWORLD)
+                        && level.dimension().equals(MiaDimensions.THE_ABYSS_LEVEL)
                         && !OverworldAbyss.withinConnectionRange(
-                                player.getX(), player.getZ(), OverworldAbyss.configuredRadius())) {
+                                player.getX(), player.getZ(), OverworldAbyss.configuredRadius()))
+                    continue;
+                ServerLevel destination = server.getLevel(link.source());
+                if (destination == null
+                        || destination.getMinY() != link.sourceHeight().minY()
+                        || destination.getHeight() != link.sourceHeight().height()) continue;
+
+                double scale =
+                        DimensionType.getTeleportationScale(
+                                level.dimensionType(), destination.dimensionType());
+                double x = Mth.clamp(player.getX() * scale, -LIMIT, LIMIT);
+                double z = Mth.clamp(player.getZ() * scale, -LIMIT, LIMIT);
+                boolean held =
+                        pending != null
+                                && pending.source == level
+                                && pending.destination == destination
+                                && distance < 0.1
+                                && speed >= 0;
+                boolean crossed = below ? distance < 0 : distance <= 0;
+                if (!crossed && !held) {
+                    if (speed > 0 || distance < 16) {
+                        double lead = Math.min(10, distance / Math.max(speed, 0.1));
+                        preload(
+                                destination,
+                                x + motion.x * scale * lead,
+                                z + motion.z * scale * lead);
+                    }
                     continue;
                 }
-                double destinationY =
-                        aboveDestinationY(
-                                player.level().dimension(),
-                                above,
-                                player.getY(),
-                                maxY,
-                                destination.dimensionType().minY());
-                if (central) {
-                    teleport(
-                            player,
-                            destination,
-                            new Vec3(player.getX(), destinationY, player.getZ()),
-                            tick);
-                } else {
-                    teleport(player, destination, destinationY, tick);
+
+                ChunkPos center = preload(destination, x, z);
+                Crossing crossing =
+                        held
+                                ? pending
+                                : new Crossing(
+                                        level, destination, link.sourceY(player.getY()), motion);
+                if (!ready(destination, center)) {
+                    waiting.put(player.getUUID(), crossing);
+                    if (crossed)
+                        player.connection.teleport(
+                                player.getX(),
+                                boundary + (below ? .01 : -.01),
+                                player.getZ(),
+                                player.getYRot(),
+                                player.getXRot());
+                    break;
                 }
-                continue;
+                player.teleport(
+                        new TeleportTransition(
+                                destination,
+                                new Vec3(x, crossing.y, z),
+                                held ? crossing.velocity : Vec3.ZERO,
+                                player.getYRot(),
+                                player.getXRot(),
+                                held ? Set.of() : KEEP_VELOCITY,
+                                TeleportTransition.PLACE_PORTAL_TICKET));
+                break;
             }
         }
     }
 
-    static boolean canEnterOverworldAbyss(
-            ResourceKey<Level> dimension,
-            boolean enabled,
-            double x,
-            double y,
-            double z,
-            int minY,
-            int radius) {
-        return enabled
-                && Level.OVERWORLD.equals(dimension)
-                && y < minY
-                && OverworldAbyss.withinConnectionRange(x, z, radius);
+    private static ChunkPos preload(ServerLevel destination, double x, double z) {
+        var pos = ChunkPos.containing(BlockPos.containing(x, 0, z));
+        // A loading-only vanilla ticket expires 20 ticks after the last approach. Overlapping
+        // players renew it independently without removing each other's tickets.
+        destination.getChunkSource().addTicketWithRadius(TicketType.PLAYER_SPAWN, pos, RADIUS);
+        return pos;
     }
 
-    static double abyssDestinationY(double playerY, int overworldMinY, int abyssMaxY) {
-        return VerticalDimensionCoordinates.sourceY(
-                playerY, VerticalDimensionCoordinates.displayOffset(overworldMinY, abyssMaxY));
-    }
-
-    static double overworldDestinationY(double playerY, int abyssMaxY, int overworldMinY) {
-        return VerticalDimensionCoordinates.sourceY(
-                playerY, VerticalDimensionCoordinates.displayOffset(abyssMaxY, overworldMinY));
-    }
-
-    static double aboveDestinationY(
-            ResourceKey<Level> dimension,
-            VerticalBoundary above,
-            double playerY,
-            int maxY,
-            int destinationMinY) {
-        if (centralOverworldLink(dimension, above)) {
-            return overworldDestinationY(playerY, maxY, destinationMinY);
-        }
-        return destinationMinY + above.entryOffset();
-    }
-
-    static boolean centralOverworldLink(ResourceKey<Level> dimension, VerticalBoundary above) {
-        return MiaDimensions.THE_ABYSS_LEVEL.equals(dimension)
-                && Level.OVERWORLD.equals(above.dimension());
-    }
-
-    private static VerticalBoundary boundary(
-            EnvironmentAttributeMap attributes, EnvironmentAttribute<VerticalBoundary> attribute) {
-        return attributes.applyModifier(attribute, attribute.defaultValue());
-    }
-
-    private static void teleport(
-            ServerPlayer player, ServerLevel destination, double destinationY, int tick) {
-        double scale =
-                DimensionType.getTeleportationScale(
-                        player.level().dimensionType(), destination.dimensionType());
-        double x =
-                Mth.clamp(
-                        player.getX() * scale,
-                        -MAX_HORIZONTAL_COORDINATE,
-                        MAX_HORIZONTAL_COORDINATE);
-        double z =
-                Mth.clamp(
-                        player.getZ() * scale,
-                        -MAX_HORIZONTAL_COORDINATE,
-                        MAX_HORIZONTAL_COORDINATE);
-        teleport(player, destination, new Vec3(x, destinationY, z), tick);
-    }
-
-    private static void teleport(
-            ServerPlayer player, ServerLevel destination, Vec3 position, int tick) {
-        Vec3 movement = player.getDeltaMovement();
-        if (player.teleport(
-                        new TeleportTransition(
-                                destination,
-                                position,
-                                movement,
-                                player.getYRot(),
-                                player.getXRot(),
-                                TeleportTransition.PLACE_PORTAL_TICKET))
-                != null) {
-            COOLDOWNS.put(player.getUUID(), tick + TELEPORT_COOLDOWN_TICKS);
-        }
+    private static boolean ready(ServerLevel level, ChunkPos center) {
+        for (int dz = -RADIUS; dz <= RADIUS; dz++)
+            for (int dx = -RADIUS; dx <= RADIUS; dx++)
+                if (level.getChunkSource().getChunkNow(center.x() + dx, center.z() + dz) == null)
+                    return false;
+        return true;
     }
 
     public static void remove(ServerPlayer player) {
-        COOLDOWNS.remove(player.getUUID());
+        waiting.remove(player.getUUID());
     }
 
     public static void clear() {
-        COOLDOWNS.clear();
+        waiting.clear();
     }
 
     private VerticalDimensionTeleporter() {}

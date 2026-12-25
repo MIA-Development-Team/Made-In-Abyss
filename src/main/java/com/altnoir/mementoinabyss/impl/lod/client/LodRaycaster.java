@@ -1,10 +1,11 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
-import com.altnoir.mementoinabyss.impl.lod.LodLink;
-import com.altnoir.mementoinabyss.impl.lod.LodView;
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.Std140Builder;
+import com.mojang.blaze3d.pipeline.BlendFunction;
+import com.mojang.blaze3d.pipeline.ColorTargetState;
 import com.mojang.blaze3d.pipeline.DepthStencilState;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
@@ -15,17 +16,11 @@ import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import java.util.List;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.Lightmap;
-import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.data.AtlasIds;
-import net.minecraft.util.ARGB;
-import net.minecraft.world.attribute.EnvironmentAttributeSystem;
-import net.minecraft.world.attribute.EnvironmentAttributes;
-import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
 import org.jetbrains.annotations.Nullable;
@@ -34,19 +29,30 @@ import org.lwjgl.system.MemoryStack;
 
 /** A single full-screen pass. The vertex shader uses the live projection including view bobbing. */
 public final class LodRaycaster implements AutoCloseable {
+    // Local, below, above. See lod_view.glsl for the matching std140 layout.
+    static final int MAX_LAYERS = 3;
+    private static final int VIEW_BYTES = 96 + MAX_LAYERS * 48;
+
+    record Layer(
+            LodBrickMap map, int minY, int height, int radius, int base, GpuTextureView lightmap) {}
+
     private static final RenderPipeline PIPELINE =
             RenderPipeline.builder()
                     .withLocation(MementoInAbyss.asResource("pipeline/cross_dimension_lod"))
                     .withVertexShader(MementoInAbyss.asResource("core/cross_dimension_lod"))
                     .withFragmentShader(MementoInAbyss.asResource("core/cross_dimension_lod"))
                     .withSampler("Sampler0")
-                    .withSampler("Sampler2")
+                    .withSampler("Light0")
+                    .withSampler("Light1")
+                    .withSampler("Light2")
                     .withSampler("SceneDepth")
                     .withUniform("Projection", UniformType.UNIFORM_BUFFER)
                     .withUniform("Fog", UniformType.UNIFORM_BUFFER)
                     .withUniform("LodView", UniformType.UNIFORM_BUFFER)
                     .withVertexFormat(DefaultVertexFormat.EMPTY, VertexFormat.Mode.TRIANGLES)
                     .withCull(false)
+                    .withColorTargetState(
+                            new ColorTargetState(BlendFunction.TRANSLUCENT_PREMULTIPLIED_ALPHA))
                     .withDepthStencilState(DepthStencilState.DEFAULT)
                     .build();
 
@@ -57,36 +63,32 @@ public final class LodRaycaster implements AutoCloseable {
             unavailableReason = LodGpuBuffers.unsupportedReason();
         } catch (RuntimeException failure) {
             unavailableReason = "GPU capability check failed";
-            MementoInAbyss.LOGGER.warn(
-                    "Cross-dimension LOD disabled: {}", unavailableReason, failure);
+            MementoInAbyss.LOGGER.warn("LOD disabled: {}", unavailableReason, failure);
             return;
         }
         if (unavailableReason == null) event.registerPipeline(PIPELINE);
-        else MementoInAbyss.LOGGER.warn("Cross-dimension LOD disabled: {}", unavailableReason);
+        else MementoInAbyss.LOGGER.warn("LOD disabled: {}", unavailableReason);
     }
 
-    private final LodGpuBuffers buffers;
+    private final LodGpuBuffers buffers = new LodGpuBuffers();
     private final GpuBuffer view =
             RenderSystem.getDevice()
                     .createBuffer(
                             () -> "LOD ray parameters",
                             GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST,
-                            112);
+                            VIEW_BYTES);
     private GpuTexture depth;
     private GpuTextureView depthView;
-    private Lightmap sourceLightmap;
-    private EnvironmentAttributeSystem environment;
-    private final LightmapRenderState lighting = new LightmapRenderState();
 
-    LodRaycaster(LodBrickMap map, LodMaterials materials) {
-        buffers = new LodGpuBuffers(map, materials.table);
+    boolean underPressure(List<LodBrickMap> maps) {
+        return buffers.underPressure(maps);
     }
 
     long storageBytes() {
         return buffers.bytes();
     }
 
-    void render(ClientLevel level, LodLink link, Matrix4fc rotation, Vec3 camera, int radius) {
+    void render(List<LodBrickMap> maps, List<Layer> layers, Matrix4fc rotation, Vec3 camera) {
         var target = Minecraft.getInstance().getMainRenderTarget();
         var source = target.getDepthTexture();
         if (source == null || target.width == 0 || target.height == 0) return;
@@ -107,73 +109,59 @@ public final class LodRaycaster implements AutoCloseable {
                             1);
             depthView = device.createTextureView(depth);
         }
-        var encoder = device.createCommandEncoder();
-        encoder.copyTextureToTexture(source, depth, 0, 0, 0, 0, 0, target.width, target.height);
+        buffers.draw(
+                maps,
+                () -> {
+                    writeView(layers, rotation, camera);
+                    var encoder = device.createCommandEncoder();
+                    encoder.copyTextureToTexture(
+                            source, depth, 0, 0, 0, 0, 0, target.width, target.height);
+                    draw(target, layers);
+                });
+    }
 
+    private void writeView(List<Layer> layers, Matrix4fc rotation, Vec3 camera) {
         // Local coordinates keep 1-block steps precise even near the world border.
-        int x = (int) Math.floor(camera.x / 16), z = (int) Math.floor(camera.z / 16);
-        int y = link.sourceHeight().minY() + link.displayYOffset();
+        int x = (int) Math.floor(camera.x / 2048) * 128,
+                z = (int) Math.floor(camera.z / 2048) * 128;
+        var device = RenderSystem.getDevice();
         try (var stack = MemoryStack.stackPush()) {
-            var bytes = stack.malloc(112);
+            var bytes = stack.calloc(VIEW_BYTES);
             var writer =
                     Std140Builder.intoBuffer(bytes)
                             .putMat4f(rotation)
+                            .putIVec4(x, z, LodClipmap.SIDE, layers.size())
                             .putVec4(
-                                    (float) (camera.x - x * 16),
-                                    (float) (camera.y - y),
-                                    (float) (camera.z - z * 16),
-                                    radius)
-                            .putIVec4(
-                                    x, z, link.sourceHeight().height(), LodBrickMap.DIRECTORY_SIDE);
-            writer.putVec4(
-                    (float) LodView.TARGET_CELL_PIXELS,
-                    device.isZZeroToOne() ? 1 : 0,
-                    Minecraft.getInstance().options.ambientOcclusion().get() ? 1 : 0,
-                    0);
-            encoder.writeToBuffer(view.slice(), bytes.flip());
+                                    layers.getFirst().base,
+                                    device.isZZeroToOne() ? 1 : 0,
+                                    Minecraft.getInstance().options.ambientOcclusion().get()
+                                            ? 1
+                                            : 0,
+                                    Minecraft.getInstance().options.biomeBlendRadius().get());
+            for (var layer : layers) {
+                var map = layer.map;
+                writer.putVec4(
+                                (float) (camera.x - x * 16),
+                                (float) (camera.y - layer.minY),
+                                (float) (camera.z - z * 16),
+                                layer.radius)
+                        .putIVec4(
+                                layer.height,
+                                map.masks.base / 2,
+                                map.tints.base,
+                                LodClipmap.levels(layer.radius, layer.base))
+                        .putIVec4(
+                                map.directory.base / 4,
+                                map.stacks.base,
+                                map.mixed.base,
+                                map.materials.base / 8);
+            }
+            device.createCommandEncoder()
+                    .writeToBuffer(view.slice(), bytes.position(VIEW_BYTES).flip());
         }
-        var lightmap = lightmap(level, link.sourceType(), camera.add(0, -link.displayYOffset(), 0));
-        buffers.draw(() -> draw(target, lightmap));
     }
 
-    // Use the source dimension's own clock tracks and lighting attributes, including when
-    // looking back up at the overworld from a fixed-time dimension.
-    private GpuTextureView lightmap(ClientLevel level, DimensionType source, Vec3 pos) {
-        var mc = Minecraft.getInstance();
-        var current = mc.gameRenderer.getGameRenderState().lightmapRenderState;
-        if (sourceLightmap == null) {
-            var builder =
-                    EnvironmentAttributeSystem.builder().addConstantLayer(source.attributes());
-            var clocks = level.clockManager();
-            source.timelines().forEach(timeline -> builder.addTimelineLayer(timeline, clocks));
-            environment = builder.build();
-            sourceLightmap = new Lightmap();
-        } else if (!current.needsUpdate) return sourceLightmap.getTextureView();
-        environment.invalidateTickCache();
-        lighting.skyLightColor =
-                ARGB.vector3fFromRGB24(
-                        environment.getValue(EnvironmentAttributes.SKY_LIGHT_COLOR, pos));
-        lighting.skyFactor = environment.getValue(EnvironmentAttributes.SKY_LIGHT_FACTOR, pos);
-        lighting.blockLightTint =
-                ARGB.vector3fFromRGB24(
-                        environment.getValue(EnvironmentAttributes.BLOCK_LIGHT_TINT, pos));
-        lighting.ambientColor =
-                ARGB.vector3fFromRGB24(
-                        environment.getValue(EnvironmentAttributes.AMBIENT_LIGHT_COLOR, pos));
-        lighting.needsUpdate = true;
-        lighting.blockFactor = current.blockFactor;
-        lighting.brightness = current.brightness;
-        lighting.darknessEffectScale = current.darknessEffectScale;
-        lighting.nightVisionEffectIntensity = current.nightVisionEffectIntensity;
-        lighting.nightVisionColor =
-                ARGB.vector3fFromRGB24(
-                        environment.getValue(EnvironmentAttributes.NIGHT_VISION_COLOR, pos));
-        lighting.bossOverlayWorldDarkening = current.bossOverlayWorldDarkening;
-        sourceLightmap.render(lighting);
-        return sourceLightmap.getTextureView();
-    }
-
-    private void draw(RenderTarget target, GpuTextureView lightmap) {
+    private void draw(RenderTarget target, List<Layer> layers) {
         var color = target.getColorTextureView();
         var depthAttachment = target.getDepthTextureView();
         if (color == null || depthAttachment == null) return;
@@ -191,10 +179,10 @@ public final class LodRaycaster implements AutoCloseable {
             RenderSystem.bindDefaultUniforms(pass);
             pass.setUniform("LodView", view);
             pass.bindTexture("Sampler0", atlas.getTextureView(), atlas.getSampler());
-            pass.bindTexture(
-                    "Sampler2",
-                    lightmap,
-                    RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR));
+            var linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
+            pass.bindTexture("Light0", layers.getFirst().lightmap, linear);
+            pass.bindTexture("Light1", layers.get(layers.size() > 1 ? 1 : 0).lightmap, linear);
+            pass.bindTexture("Light2", layers.getLast().lightmap, linear);
             pass.bindTexture(
                     "SceneDepth",
                     depthView,
@@ -213,7 +201,6 @@ public final class LodRaycaster implements AutoCloseable {
     @Override
     public void close() {
         closeDepth();
-        if (sourceLightmap != null) sourceLightmap.close();
         view.close();
         buffers.close();
     }

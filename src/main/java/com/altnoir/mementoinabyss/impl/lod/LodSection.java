@@ -7,15 +7,18 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Arrays;
 import java.util.function.IntUnaryOperator;
-import java.util.function.ToIntFunction;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.BitStorage;
 import net.minecraft.util.SimpleBitStorage;
 import net.minecraft.util.ZeroBitStorage;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import org.jspecify.annotations.Nullable;
 
 /** Immutable local palette in Minecraft's native YZX order. Material zero is always air. */
 public final class LodSection {
@@ -32,87 +35,123 @@ public final class LodSection {
         }
     }
 
+    private static final int[] EMPTY_BIOME = {0};
     private static final byte[] DARK = {0};
-    public static final LodSection AIR = uniform(16, 0);
-    private final int width;
-    private final int biome;
+    public static final LodSection AIR = uniform(0);
+    private final int[] biomes;
     private final byte[] light;
     private final int[] palette;
     private final BitStorage indices;
-    private volatile LodSection parent;
 
-    private LodSection(int width, int[] palette, BitStorage indices) {
-        this(width, palette, indices, 0, DARK);
+    private LodSection(int[] palette, BitStorage indices) {
+        this(palette, indices, EMPTY_BIOME, DARK);
     }
 
-    private LodSection(int width, int[] palette, BitStorage indices, int biome, byte[] light) {
-        this.width = width;
+    private LodSection(int[] palette, BitStorage indices, int[] biomes, byte[] light) {
         this.palette = palette;
         this.indices = indices;
-        this.biome = biome;
+        this.biomes = biomes;
         this.light = light;
     }
 
-    public LodSection withEnvironment(int biome, byte[] light) {
-        if (this == AIR) biome = 0;
+    public static LodSection fromSnapshot(
+            LevelChunkSection[] parts, int y, PalettedContainerFactory palettes, byte[] light) {
+        var part = parts[y];
+        if (part == null || part.hasOnlyAir()) return AIR.withEnvironment(EMPTY_BIOME, light);
+        var data = from(part.getStates(), y + 1 < parts.length ? parts[y + 1] : null);
+        int[] biomes = new int[64];
+        var ids = palettes.biomeStrategy().globalMap();
+        for (int i = 0; i < 64; i++)
+            biomes[i] = ids.getIdOrThrow(part.getNoiseBiome(i & 3, i >> 4, (i >> 2) & 3));
+        return data.withEnvironment(biomes, light);
+    }
+
+    private LodSection withEnvironment(int[] biomes, byte[] light) {
+        if (biomes.length > 1 && Arrays.mismatch(biomes, 0, 63, biomes, 1, 64) < 0)
+            biomes = new int[] {biomes[0]};
         if (light.length > 1
                 && Arrays.mismatch(light, 0, light.length - 1, light, 1, light.length) < 0)
             light = new byte[] {light[0]};
-        if (this.biome == biome && Arrays.equals(this.light, light)) return this;
-        return new LodSection(width, palette, indices, biome, light);
+        if (this == AIR && light.length == 1 && light[0] == 0) return AIR;
+        return new LodSection(palette, indices, biomes, light);
     }
 
-    private static LodSection uniform(int width, int state) {
-        return new LodSection(width, new int[] {state}, new ZeroBitStorage(width * width * width));
+    private static LodSection uniform(int state) {
+        return new LodSection(new int[] {state}, new ZeroBitStorage(4096));
+    }
+
+    private static int classify(BlockState state) {
+        if (state.isAir()) return 0;
+        // Keep solid waterlogged blocks. A partial shape such as kelp contributes its water.
+        if (state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))
+            return Block.getId(state);
+        var fluid = state.getFluidState();
+        return fluid.isEmpty() ? 0 : LodFluid.encode(fluid);
     }
 
     /** The caller owns the snapshot. Never walk a live chunk's mutable palette on a worker. */
-    public static LodSection from(PalettedContainer<BlockState> blocks) {
-        return convert(
-                blocks,
-                state ->
-                        !state.isAir()
-                                        && state.getFluidState().isEmpty()
-                                        && state.isCollisionShapeFullBlock(
-                                                EmptyBlockGetter.INSTANCE, BlockPos.ZERO)
-                                ? Block.getId(state)
-                                : 0);
-    }
-
-    static <T> LodSection convert(PalettedContainer<T> snapshot, ToIntFunction<T> classify) {
+    private static LodSection from(
+            PalettedContainer<BlockState> snapshot, @Nullable LevelChunkSection above) {
         @SuppressWarnings("unchecked")
-        var data = (PalettedContainerDataAccessor<T>) DATA.getVolatile(snapshot);
+        var data = (PalettedContainerDataAccessor<BlockState>) DATA.getVolatile(snapshot);
         var source = data.mia$palette();
         BitStorage storage = data.mia$storage();
-        if (storage.getBits() == 0) {
-            int id = classify.applyAsInt(source.valueFor(0));
-            return id == 0 ? AIR : uniform(16, id);
-        }
         // Local palettes have at most 256 entries. For a global palette visit only used IDs.
         if (storage.getBits() > 8) {
             var used = new Int2IntOpenHashMap();
-            return pack(
-                    16,
+            return packFluids(
                     i ->
                             used.computeIfAbsent(
-                                    storage.get(i),
-                                    (int id) -> classify.applyAsInt(source.valueFor(id))));
+                                    storage.get(i), (int id) -> classify(source.valueFor(id))),
+                    above);
         }
         int[] ids = new int[source.getSize()];
         boolean same = true;
+        boolean liquid = false;
         for (int i = 0; i < ids.length; i++) {
-            ids[i] = classify.applyAsInt(source.valueFor(i));
+            ids[i] = classify(source.valueFor(i));
             same &= ids[i] == ids[0];
+            liquid |= LodFluid.kind(ids[i]) != 0;
         }
-        if (same) return ids[0] == 0 ? AIR : uniform(16, ids[0]);
-        return pack(16, i -> ids[storage.get(i)]);
+        if (liquid) {
+            if (same && above != null && coveredBy(above, LodFluid.kind(ids[0])))
+                return uniform(LodFluid.covered(ids[0]));
+            return packFluids(i -> ids[storage.get(i)], above);
+        }
+        if (same) return ids[0] == 0 ? AIR : uniform(ids[0]);
+        return pack(i -> ids[storage.get(i)]);
     }
 
-    static LodSection pack(int width, IntUnaryOperator material) {
-        int volume = width * width * width;
+    private static boolean coveredBy(LevelChunkSection above, int kind) {
+        for (int z = 0; z < 16; z++)
+            for (int x = 0; x < 16; x++)
+                if (LodFluid.kind(above.getFluidState(x, 0, z)) != kind) return false;
+        return true;
+    }
+
+    private static LodSection packFluids(
+            IntUnaryOperator state, @Nullable LevelChunkSection above) {
+        return pack(
+                i -> {
+                    int id = state.applyAsInt(i);
+                    int kind = LodFluid.kind(id);
+                    if (kind == 0) return id;
+                    int up =
+                            i < 15 * 256
+                                    ? LodFluid.kind(state.applyAsInt(i + 256))
+                                    : above == null
+                                            ? 0
+                                            : LodFluid.kind(
+                                                    above.getFluidState(i & 15, 0, (i >> 4) & 15));
+                    return up == kind ? LodFluid.covered(id) : id;
+                });
+    }
+
+    private static LodSection pack(IntUnaryOperator material) {
+        int volume = 4096;
         var lookup = new Int2IntOpenHashMap();
         lookup.defaultReturnValue(-1);
-        int[] palette = new int[Math.min(16, volume)];
+        int[] palette = new int[16];
         int[] indices = new int[volume];
         for (int i = 0; i < volume; i++) {
             int state = material.applyAsInt(i);
@@ -126,131 +165,127 @@ public final class LodSection {
             indices[i] = index;
         }
         int count = lookup.size();
-        if (count == 1) return width == 16 && palette[0] == 0 ? AIR : uniform(width, palette[0]);
+        if (count == 1) return palette[0] == 0 ? AIR : uniform(palette[0]);
         int bits = Integer.SIZE - Integer.numberOfLeadingZeros(count - 1);
         return new LodSection(
-                width, Arrays.copyOf(palette, count), new SimpleBitStorage(bits, volume, indices));
+                Arrays.copyOf(palette, count), new SimpleBitStorage(bits, volume, indices));
     }
 
-    int state(int i) {
-        return palette[indices.get(i)];
+    public Section wire(long key) {
+        return wire(key, LodQuality.AUTHORITATIVE.uniform());
     }
 
-    boolean sameContent(LodSection other) {
-        return this == other
-                || (biome == other.biome
-                        && Arrays.equals(light, other.light)
-                        && Arrays.equals(palette, other.palette)
-                        && Arrays.equals(indices.getRaw(), other.indices.getRaw()));
+    public Section wire(long key, int quality) {
+        return new Section(key, biomes, palette, indices, light, quality);
     }
 
-    // A conservative charge includes all potential coarser levels, even before they are computed.
-    long bytes() {
-        if (this == AIR) return 0;
-        long n = 0;
-        for (int w = width; w > 0; w /= 2) {
-            int volume = w * w * w;
-            n += 160L + 4L * Math.min(palette.length, volume);
-            n +=
-                    light.length == 1
-                            ? 24L
-                            : 16L
-                                    + volume
-                                    + (light.length / ((long) width * width) - width) * w * w;
-            if (indices.getBits() != 0) n += 8L * Math.ceilDiv(volume, 64 / indices.getBits());
-        }
-        return n;
-    }
-
-    LodSection level(int cellSize) {
-        LodSection result = this;
-        for (int size = 1; size < cellSize; size *= 2) result = result.parent();
-        return result;
-    }
-
-    /** Apply the same palette vote, light reduction and boundary planes on both sides. */
-    public static Section coarser(Section fine) {
-        if (fine.cellSize() == 16) return fine;
+    public static LodSection unpack(Section section) {
         return new LodSection(
-                        16 / fine.cellSize(),
-                        fine.palette(),
-                        fine.indices(),
-                        fine.biome(),
-                        fine.light())
-                .parent()
-                .wire(fine.sectionY(), fine.revision());
+                section.palette(), section.indices(), section.biomes(), section.light());
     }
 
-    private LodSection parent() {
-        LodSection cached = parent;
-        if (cached != null) return cached;
-        synchronized (this) {
-            if (parent == null) {
-                int w = width / 2;
-                int[] values = new int[4];
-                var reduced =
-                        palette.length == 1
-                                ? uniform(w, palette[0])
-                                : pack(w, i -> reduce(i, values));
-                parent = reduced.withEnvironment(biome, reduceLight(w));
-            }
-            return parent;
-        }
+    public static LodSection grid(int[] voxels, int[] biomes, byte[] light) {
+        return pack(i -> voxels[i]).withEnvironment(biomes, light);
     }
 
-    // Reduce channels separately. Exterior planes shrink in XZ only.
-    private byte[] reduceLight(int w) {
-        if (light.length == 1) return light;
-        int planes = light.length / (width * width) - width;
-        byte[] out = new byte[w * w * (w + planes)];
-        for (int y = 0; y < w + planes; y++) {
-            int baseY = y < w ? 2 * y : width + y - w;
-            for (int z = 0; z < w; z++)
-                for (int x = 0; x < w; x++) {
-                    int sky = 0, block = 0;
-                    for (int dy = 0; dy < (y < w ? 2 : 1); dy++)
-                        for (int dz = 0; dz < 2; dz++)
-                            for (int dx = 0; dx < 2; dx++) {
-                                int v =
-                                        light[
-                                                ((baseY + dy) * width + 2 * z + dz) * width
-                                                        + 2 * x
-                                                        + dx];
-                                sky = Math.max(sky, v & 240);
-                                block = Math.max(block, v & 15);
-                            }
-                    out[(y * w + z) * w + x] = (byte) (sky | block);
-                }
-        }
-        return out;
-    }
-
-    // Vote once per XZ column so a single layer of grass survives reduction above stone.
-    private int reduce(int index, int[] values) {
-        int w = width / 2;
-        int x = index % w * 2, z = index / w % w * 2, y = index / w / w * 2;
-        int origin = (y * width + z) * width + x;
-        int n = 0;
-        for (int dz = 0; dz < 2; dz++)
-            for (int dx = 0; dx < 2; dx++) {
-                int bottom = origin + dz * width + dx;
-                int top = state(bottom + width * width);
-                values[n++] = top == 0 ? state(bottom) : top;
-            }
+    private int biome(int corner) {
+        if (biomes.length == 1) return biomes[0];
         int best = 0, most = 0;
-        for (int candidate : values) {
-            if (candidate == 0 || candidate == best) continue;
-            int hits = 0;
-            for (int value : values) if (value == candidate) hits++;
-            if (hits > most) {
-                most = hits;
-                best = candidate;
+        for (int i = 0; i < 8; i++) {
+            int id = biomes[corner + (i & 1) + (i & 2) * 2 + (i & 4) * 4];
+            if (most > 0 && id == best) continue;
+            int count = 0;
+            for (int j = 0; j < 8; j++)
+                if (id == biomes[corner + (j & 1) + (j & 2) * 2 + (j & 4) * 4]) count++;
+            if (count > most) {
+                best = id;
+                most = count;
             }
+            if (most > 4) break;
         }
         return best;
     }
 
-    Section wire(int sectionY, long revision) {
-        return new Section(sectionY, revision, biome, palette, indices, light);
+    private static final byte AIR_SAMPLE = 0, SOLID = 1, LEAVES = 2, TRANSLUCENT = 3, LIQUID = 4;
+
+    private static byte category(int state) {
+        if (state == 0) return AIR_SAMPLE;
+        if (LodFluid.kind(state) != 0) return LIQUID;
+        var block = Block.stateById(state);
+        if (block.is(BlockTags.LEAVES)) return LEAVES;
+        return block.canOcclude() ? SOLID : TRANSLUCENT;
+    }
+
+    /** Reduce just one octant. Count all eight samples for coverage, but vote for
+     * surface materials using the uppermost occupied sample in each vertical pair. */
+    public void reduceInto(int octant, int level, int[] states, byte[] lights, int[] colors) {
+        int start = (octant & 1) * 8 + (octant & 2) * 64 + (octant & 4) * 512;
+        int base = (octant & 1) * 2 + (octant & 2) * 4 + (octant & 4) * 8;
+        for (int i = 0; i < 8; i++) {
+            int j = (i & 1) + (i & 2) * 2 + (i & 4) * 4;
+            colors[base + j] = biome(j * 2);
+        }
+        if (palette.length == 1 && light.length == 1) {
+            int state = LodFluid.stack(palette[0], palette[0], 1 << level);
+            for (int y = 0; y < 8; y++)
+                for (int z = 0; z < 8; z++) {
+                    int dst = start + y * 256 + z * 16;
+                    Arrays.fill(states, dst, dst + 8, state);
+                    Arrays.fill(lights, dst, dst + 8, light[0]);
+                }
+            return;
+        }
+        byte[] types = new byte[palette.length];
+        for (int i = 0; i < palette.length; i++) types[i] = category(palette[i]);
+        int[] votes = new int[4], cover = new int[5];
+        byte[] surfaces = new byte[4];
+        for (int y = 0; y < 8; y++)
+            for (int z = 0; z < 8; z++)
+                for (int x = 0; x < 8; x++) {
+                    int offset = y * 256 + z * 16 + x;
+                    int dst = start + offset;
+                    Arrays.fill(cover, 0);
+                    int sky = 0, block = 0, peak = 0, weight = 0;
+                    for (int i = 0; i < 4; i++) {
+                        int a = offset * 2 + (i & 1) + (i & 2) * 8;
+                        int lo = indices.get(a), hi = indices.get(a + 256);
+                        cover[types[lo]]++;
+                        cover[types[hi]]++;
+                        votes[i] = LodFluid.stack(palette[lo], palette[hi], 1 << level);
+                        surfaces[i] = palette[hi] != 0 ? types[hi] : types[lo];
+                        for (int j = 0; j < 2; j++) {
+                            int sample = light[light.length == 1 ? 0 : a + 256 * j] & 255;
+                            int w = types[j == 0 ? lo : hi] == SOLID ? 1 : 3;
+                            sky += (sample >> 4) * w;
+                            block += (sample & 15) * w;
+                            peak = Math.max(peak, sample & 15);
+                            weight += w;
+                        }
+                    }
+                    int mean = (block + weight / 2) / weight;
+                    lights[dst] =
+                            (byte)
+                                    ((((sky + weight / 2) / weight) << 4)
+                                            | ((mean + peak * 3 + 2) >> 2));
+                    int best = 0, most = 0;
+                    for (int i = 0; i < 4; i++) {
+                        int v = votes[i], type = surfaces[i];
+                        if (v == 0 || v == best) continue;
+                        // Keep a thin horizontal sheet. A single branch or an isolated speck
+                        // must not grow to a solid voxel at every subsequent level.
+                        if (type == LIQUID
+                                ? cover[type] < 2
+                                : type == SOLID ? cover[AIR_SAMPLE] > 5 : cover[type] < 3) continue;
+                        int score = 0;
+                        for (int u : votes)
+                            if (u == v || type == LIQUID && LodFluid.kind(v) == LodFluid.kind(u))
+                                score++;
+                        if (score > most) {
+                            best = v;
+                            most = score;
+                        }
+                    }
+                    states[dst] = best;
+                }
     }
 }

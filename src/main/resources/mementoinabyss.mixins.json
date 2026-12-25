@@ -4,9 +4,9 @@
   "compatibilityLevel": "JAVA_25",
   "mixins": [
     "accessor.PalettedContainerDataAccessor",
-    "accessor.StructureManagerAccessor",
     "lod.LevelChunkMixin",
     "lod.ChunkHolderMixin",
+    "lod.StructureTemplateMixin",
     "worldgen.ChunkMapMixin",
     "worldgen.RandomStateAccessor",
     "worldgen.RandomStateSeamMixin",
@@ -40,6 +40,14 @@
   },
   "client": [
     "accessor.PauseScreenAccessor",
+    "client.CameraMixin",
+    "client.ClientChunkCacheMixin",
+    "client.ClientLevelMixin",
+    "client.ClientPacketListenerMixin",
+    "client.RenderSectionMixin",
+    "client.SodiumShaderInterfaceMixin",
+    "client.SodiumWorldRendererMixin",
+    "client.WaitingForPlayerChunkMixin",
     "client.FogRendererMixin",
     "client.SkyRendererMixin"
   ]

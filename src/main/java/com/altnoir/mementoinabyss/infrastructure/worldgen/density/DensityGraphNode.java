@@ -44,22 +44,26 @@ public final class DensityGraphNode implements DensityFunction {
 
     @Override
     public DensityFunction mapAll(Visitor visitor) {
+        Mapping mapping = MAPPING.get();
+        if (mapping == null || mapping.visitor() != visitor) return mapGraph(this, visitor);
+        DensityFunction known = mapping.values().get(this);
+        if (known != null) return known;
+        DensityFunction result = visitor.apply(new DensityGraphNode(argument.mapAll(visitor)));
+        mapping.values().put(this, result);
+        return result;
+    }
+
+    // Sibling cave, floor and tongue branches refer to the same named subgraphs.
+    // Scope the identity table to their common root, never to a worker's lifetime.
+    static DensityFunction mapGraph(DensityFunction root, Visitor visitor) {
         Mapping previous = MAPPING.get();
-        boolean owner = previous == null || previous.visitor() != visitor;
-        Mapping mapping = owner ? new Mapping(visitor, new IdentityHashMap<>()) : previous;
-        if (owner) MAPPING.set(mapping);
+        if (previous != null && previous.visitor() == visitor) return root.mapAll(visitor);
+        MAPPING.set(new Mapping(visitor, new IdentityHashMap<>()));
         try {
-            DensityFunction known = mapping.values().get(this);
-            if (known != null) return known;
-            DensityFunction result = visitor.apply(new DensityGraphNode(argument.mapAll(visitor)));
-            mapping.values().put(this, result);
-            return result;
+            return root.mapAll(visitor);
         } finally {
-            // Keep only one traversal's DAG; never retain a chunk visitor or world between calls.
-            if (owner) {
-                if (previous == null) MAPPING.remove();
-                else MAPPING.set(previous);
-            }
+            if (previous == null) MAPPING.remove();
+            else MAPPING.set(previous);
         }
     }
 

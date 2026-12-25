@@ -1,14 +1,12 @@
 package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 
 import com.mojang.serialization.codecs.RecordCodecBuilder;
-import java.util.LinkedHashMap;
 import java.util.Objects;
 import lombok.Getter;
 import lombok.experimental.Accessors;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
-import net.minecraft.world.level.levelgen.blending.Blender;
 
 /** Height-normalized terrain input. Cave nodes consume it before their usual vanilla processing. */
 @Accessors(fluent = true)
@@ -44,7 +42,8 @@ public final class OverworldAbyssSloped implements DensityFunction {
     @Getter private final DensityFunction input, baseNoise, factor, referenceHeight;
     @Getter private final OverworldAbyssShape shape;
     private final int hash;
-    private final ThreadLocal<Columns> columns = ThreadLocal.withInitial(Columns::new);
+    private final ThreadLocal<AbyssColumns<Column>> columns =
+            ThreadLocal.withInitial(() -> new AbyssColumns<>(256));
 
     public OverworldAbyssSloped(
             DensityFunction input,
@@ -63,18 +62,14 @@ public final class OverworldAbyssSloped implements DensityFunction {
     @Override
     public double compute(FunctionContext context) {
         int x = context.blockX(), z = context.blockZ();
-        double distance = shape.distance(x, z),
-                weight = shape.outerWeight(context.blockX(), context.blockZ());
-        if (weight == 0) return input.compute(context);
-        if (distance <= shape.radius()) return (distance - shape.radius() - 2) / 16.0;
-        Columns cache = columns.get();
-        if (cache.blender != context.getBlender()) {
-            cache.values.clear();
-            cache.blender = context.getBlender();
-        }
-        long key = ((long) x << 32) ^ (z & 0xffffffffL);
-        Column column = cache.values.get(key);
+        var cache = columns.get().forBlender(context.getBlender());
+        long key = AbyssColumns.key(x, z);
+        Column column = cache.get(key);
         if (column == null) {
+            double distance = shape.distance(x, z);
+            if (distance <= shape.radius()) return (distance - shape.radius() - 2) / 16.0;
+            double weight = shape.outerWeight(x, z, distance);
+            if (weight == 0) return input.compute(context);
             double macro = shape.innerHeight(x, z);
             // Sample blended rock noise on the surface, once per column. The resulting terrain
             // gradient is monotone in Y, so it cannot create an isolated second cap above 256.
@@ -100,17 +95,14 @@ public final class OverworldAbyssSloped implements DensityFunction {
                             ? target
                             : OverworldAbyssShape.lerp(
                                     weight, referenceHeight.compute(context), target);
-            column = new Column(height, slope);
-            if (cache.values.size() >= 256)
-                cache.values.remove(cache.values.keySet().iterator().next());
-            cache.values.put(key, column);
+            // Only the final two percent of radial weight restores the original 3D density.
+            // Blending it across the entire slope could create multiple surface crossings.
+            double edge = OverworldAbyssShape.smooth(weight / 0.02);
+            column = new Column(height, slope, edge);
+            cache.put(key, column);
         }
-        double local = (column.height - context.blockY());
-        // A height field has one surface crossing. Do not blend the original 3D density through
-        // the whole descent: extra zero crossings can collapse into a vertical outer wall.
-        // Only the final two percent of radial weight restores the exact original volume;
-        // by then the imposed height lift is a few blocks rather than an entire mountain.
-        double edge = OverworldAbyssShape.smooth(weight / 0.02);
+        double local = column.height - context.blockY();
+        double edge = column.edge;
         double equivalent =
                 edge == 1
                         ? local
@@ -168,10 +160,5 @@ public final class OverworldAbyssSloped implements DensityFunction {
         return hash;
     }
 
-    private record Column(double height, double slope) {}
-
-    private static final class Columns {
-        Blender blender;
-        final LinkedHashMap<Long, Column> values = new LinkedHashMap<>();
-    }
+    private record Column(double height, double slope, double edge) {}
 }

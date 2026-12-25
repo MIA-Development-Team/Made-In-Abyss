@@ -5,80 +5,31 @@ import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
-/** Feedback is only valid for an exact server-issued transfer; it cannot request arbitrary chunks. */
-public record LodReceiptPayload(
-        String linkId,
-        long streamEpoch,
-        long transferId,
-        int chunkX,
-        int chunkZ,
-        long targetRevision,
-        int status)
+/** Only acknowledges a bounded network packet for flow control. Each section is self-contained. */
+public record LodReceiptPayload(String linkId, long epoch, long id, boolean accepted)
         implements CustomPacketPayload {
-    public static final int APPLIED = 0;
-    public static final int RESYNC = 1;
     public static final Type<LodReceiptPayload> TYPE =
-            new Type<>(
-                    Identifier.fromNamespaceAndPath(
-                            MementoInAbyss.ID, "cross_dimension_lod_receipt"));
+            new Type<>(MementoInAbyss.asResource("lod_receipt"));
     public static final StreamCodec<RegistryFriendlyByteBuf, LodReceiptPayload> STREAM_CODEC =
             StreamCodec.ofMember(LodReceiptPayload::encode, LodReceiptPayload::decode);
 
-    public LodReceiptPayload {
-        if (linkId.isBlank()
-                || linkId.length() > 256
-                || streamEpoch <= 0
-                || transferId <= 0
-                || targetRevision <= 0
-                || status < APPLIED
-                || status > RESYNC) {
-            throw new IllegalArgumentException("Invalid LOD receipt");
-        }
+    public static LodReceiptPayload of(LodBatchPayload batch, boolean accepted) {
+        return new LodReceiptPayload(batch.linkId(), batch.epoch(), batch.id(), accepted);
     }
 
-    public static LodReceiptPayload of(LodTransfer t, int status) {
+    private void encode(RegistryFriendlyByteBuf buf) {
+        buf.writeUtf(linkId, 256);
+        buf.writeLong(epoch);
+        buf.writeLong(id);
+        buf.writeBoolean(accepted);
+    }
+
+    private static LodReceiptPayload decode(RegistryFriendlyByteBuf buf) {
         return new LodReceiptPayload(
-                t.linkId(),
-                t.streamEpoch(),
-                t.transferId(),
-                t.chunkX(),
-                t.chunkZ(),
-                t.targetRevision(),
-                status);
-    }
-
-    public boolean matches(LodTransfer t) {
-        return linkId.equals(t.linkId())
-                && streamEpoch == t.streamEpoch()
-                && transferId == t.transferId()
-                && chunkX == t.chunkX()
-                && chunkZ == t.chunkZ()
-                && targetRevision == t.targetRevision();
-    }
-
-    private void encode(RegistryFriendlyByteBuf buffer) {
-        buffer.writeUtf(linkId, 256);
-        buffer.writeLong(streamEpoch);
-        buffer.writeLong(transferId);
-        buffer.writeInt(chunkX);
-        buffer.writeInt(chunkZ);
-        buffer.writeLong(targetRevision);
-        buffer.writeVarInt(status);
-    }
-
-    private static LodReceiptPayload decode(RegistryFriendlyByteBuf buffer) {
-        return new LodReceiptPayload(
-                buffer.readUtf(256),
-                buffer.readLong(),
-                buffer.readLong(),
-                buffer.readInt(),
-                buffer.readInt(),
-                buffer.readLong(),
-                buffer.readVarInt());
+                buf.readUtf(256), buf.readLong(), buf.readLong(), buf.readBoolean());
     }
 
     public static void handle(LodReceiptPayload payload, IPayloadContext context) {

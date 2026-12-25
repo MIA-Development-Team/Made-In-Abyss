@@ -69,8 +69,8 @@ public record OverworldAbyssClimate(
             return OverworldAbyssShape.lerp(
                     OverworldAbyssShape.smooth(weight / 0.15), original, target);
         }
-        double height = shape.innerHeight(x, z);
-        if (surface.isPresent()) height = surface.get().compute(context);
+        double height =
+                surface.isPresent() ? surface.get().compute(context) : shape.innerHeight(x, z);
         double mountain = OverworldAbyssShape.smooth((height - 144.0) / 80.0);
         double target =
                 switch (component) {

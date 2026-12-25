@@ -3,7 +3,7 @@
 #moj_import <minecraft:projection.glsl>
 #moj_import <mementoinabyss:lod_view.glsl>
 
-flat out vec3 rayOrigin;
+flat out vec3 rayOffset;
 noperspective out vec3 nearVector;
 
 void main() {
@@ -15,6 +15,6 @@ void main() {
     vec4 center = unproject * vec4(0.0, 0.0, -1.0, 0.0);
     vec4 nearPoint = unproject * vec4(gl_Position.xy, Settings.y - 1.0, 1.0);
     vec3 offset = center.xyz / center.w;
-    rayOrigin = Eye.xyz + offset;
+    rayOffset = offset;
     nearVector = nearPoint.xyz / nearPoint.w - offset;
 }

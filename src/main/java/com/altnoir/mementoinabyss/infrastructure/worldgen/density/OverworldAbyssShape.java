@@ -189,7 +189,10 @@ public final class OverworldAbyssShape {
     }
 
     public double outerWeight(int x, int z) {
-        double distance = distance(x, z);
+        return outerWeight(x, z, distance(x, z));
+    }
+
+    double outerWeight(int x, int z, double distance) {
         if (distance <= (2 - OverworldAbyssMountains.MAX_RIDGE_SHIFT) * radius) return 1;
         if (distance >= outerLimit()) return 0;
         return sample(x, z).weight();

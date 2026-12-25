@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -12,7 +13,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
-/** A bounded, ordered list of server-selected columns. Replies cannot select coordinates. */
+/** A server-selected list of sections. An empty list announces a radius without a reply. */
 public record LodCachePayload(
         String linkId, UUID world, long epoch, long id, int radius, List<Request> requests)
         implements CustomPacketPayload {
@@ -21,11 +22,20 @@ public record LodCachePayload(
     public static final StreamCodec<RegistryFriendlyByteBuf, LodCachePayload> STREAM_CODEC =
             StreamCodec.ofMember(LodCachePayload::encode, LodCachePayload::decode);
 
-    public record Request(long key, List<Integer> cells) {}
+    public static final int MAX_REQUESTS = 512;
 
-    public static int batchSize(int height) {
-        // Leave room for packet headers even when every section has a distinct hash.
-        return Math.min(64, 3500 / height);
+    public record Request(long key) {}
+
+    public LodCachePayload {
+        if (linkId.isBlank()
+                || linkId.length() > 256
+                || epoch <= 0
+                || id <= 0
+                || radius < 1
+                || radius > LodClipmap.MAX_RADIUS
+                || requests.size() > MAX_REQUESTS)
+            throw new IllegalArgumentException("Invalid LOD request");
+        requests = List.copyOf(requests);
     }
 
     private void encode(RegistryFriendlyByteBuf buf) {
@@ -37,8 +47,6 @@ public record LodCachePayload(
         buf.writeVarInt(requests.size());
         for (var request : requests) {
             buf.writeLong(request.key);
-            buf.writeVarInt(request.cells.size());
-            for (int cell : request.cells) buf.writeByte(cell);
         }
     }
 
@@ -47,15 +55,16 @@ public record LodCachePayload(
         UUID world = buf.readUUID();
         long epoch = buf.readLong(), id = buf.readLong();
         int radius = buf.readVarInt(), count = buf.readVarInt();
-        if (epoch <= 0 || id <= 0 || radius < 1 || radius > 2048 || count < 1 || count > 64)
+        if (epoch <= 0
+                || id <= 0
+                || radius < 1
+                || radius > LodClipmap.MAX_RADIUS
+                || count < 0
+                || count > MAX_REQUESTS)
             throw new IllegalArgumentException("Invalid LOD cache request");
         var requests = new ArrayList<Request>(count);
         for (int i = 0; i < count; i++) {
-            long key = buf.readLong();
-            var cells = LodTransfer.readCells(buf);
-            if (count > batchSize(cells.size()))
-                throw new IllegalArgumentException("Oversized LOD cache request");
-            requests.add(new Request(key, cells));
+            requests.add(new Request(buf.readLong()));
         }
         return new LodCachePayload(link, world, epoch, id, radius, requests);
     }
@@ -65,8 +74,8 @@ public record LodCachePayload(
         return TYPE;
     }
 
-    /** Empty array for a missing column. Zero for a missing or insufficiently detailed section. */
-    public record Reply(String linkId, long epoch, long id, List<long[]> hashes)
+    /** Zero means missing or coarser than requested. The reply cannot select positions. */
+    public record Reply(String linkId, long epoch, long id, long[] hashes)
             implements CustomPacketPayload {
         public static final Type<Reply> TYPE =
                 new Type<>(MementoInAbyss.asResource("lod_cache_reply"));
@@ -77,32 +86,22 @@ public record LodCachePayload(
             buf.writeUtf(linkId, 256);
             buf.writeLong(epoch);
             buf.writeLong(id);
-            buf.writeVarInt(hashes.size());
-            for (long[] column : hashes) {
-                buf.writeVarInt(column.length);
-                var present = new BitSet(column.length);
-                for (int y = 0; y < column.length; y++) if (column[y] != 0) present.set(y);
-                buf.writeFixedBitSet(present, column.length);
-                for (long hash : column) if (hash != 0) buf.writeLong(hash);
-            }
+            buf.writeVarInt(hashes.length);
+            var present = new BitSet(hashes.length);
+            for (int i = 0; i < hashes.length; i++) if (hashes[i] != 0) present.set(i);
+            buf.writeFixedBitSet(present, hashes.length);
+            for (long hash : hashes) if (hash != 0) buf.writeLong(hash);
         }
 
         private static Reply decode(RegistryFriendlyByteBuf buf) {
             String link = buf.readUtf(256);
             long epoch = buf.readLong(), id = buf.readLong();
             int count = buf.readVarInt();
-            if (count < 1 || count > 64)
+            if (count < 1 || count > MAX_REQUESTS)
                 throw new IllegalArgumentException("Invalid LOD reply size");
-            var hashes = new ArrayList<long[]>(count);
-            for (int n = 0; n < count; n++) {
-                int size = buf.readVarInt();
-                if (size < 0 || size > 1024 || size * count > 3500)
-                    throw new IllegalArgumentException("Invalid LOD digest count");
-                long[] column = new long[size];
-                var present = buf.readFixedBitSet(size);
-                for (int y = 0; y < size; y++) if (present.get(y)) column[y] = buf.readLong();
-                hashes.add(column);
-            }
+            var hashes = new long[count];
+            var present = buf.readFixedBitSet(count);
+            for (int i = 0; i < count; i++) if (present.get(i)) hashes[i] = buf.readLong();
             return new Reply(link, epoch, id, hashes);
         }
 

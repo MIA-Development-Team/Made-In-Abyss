@@ -1,19 +1,24 @@
 package com.altnoir.mementoinabyss.impl.lod.server;
 
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
-import com.altnoir.mementoinabyss.impl.lod.LodColumn;
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
+import com.altnoir.mementoinabyss.impl.lod.LodLightLayers;
+import com.altnoir.mementoinabyss.impl.lod.LodQuality;
 import com.altnoir.mementoinabyss.impl.lod.LodSection;
+import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.lighting.RegionalSkyLight;
 import com.mojang.logging.LogUtils;
+import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.NbtUtils;
@@ -30,34 +35,48 @@ import org.slf4j.Logger;
 final class LodBackend {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Executor CPU = MiaExecutors.executor(MiaExecutors.Priority.LOD_LOAD);
-    static final int MAX_READS = 32;
-    private static final long CACHE_BYTES = 64L << 20;
+    private static final Executor BACKGROUND =
+            MiaExecutors.executor(MiaExecutors.Priority.LOD_BACKGROUND);
+    private static final int MAX_READS = 48;
+    private static final long CACHE_BYTES = 128L << 20;
     private final SimpleRegionStorage storage;
     private final ServerLevel level;
+    private final LodVolume volume;
+    private static final Executor COARSE = MiaExecutors.executor(MiaExecutors.Priority.LOD_COARSE);
+    private int coarseJobs;
+    final LodPyramid pyramid;
+    private final LodGenerator generator;
+    private final LongLinkedOpenHashSet dirty = new LongLinkedOpenHashSet();
+    private final Long2ObjectLinkedOpenHashMap<BitSet> refine =
+            new Long2ObjectLinkedOpenHashMap<>();
     private final LevelHeightAccessor height;
     private final boolean sky;
     private final RegionalSkyLight.@Nullable Region region;
     // Reuse the overlapping 3x3 neighborhoods of nearby relights. Never cache live snapshots.
-    private final LinkedHashMap<Long, CompletableFuture<@Nullable Terrain>> terrain =
+    private final LinkedHashMap<Long, CompletableFuture<Terrain>> terrain =
             new LinkedHashMap<>(128, .75f, true);
     private volatile boolean closed;
     private final int sectionCount;
     private final PalettedContainerFactory palettes;
-    private final Long2ObjectLinkedOpenHashMap<Entry> cache = new Long2ObjectLinkedOpenHashMap<>();
-    // Keep only fingerprints after the much larger terrain column is evicted.
-    private final Long2ObjectLinkedOpenHashMap<Summary> summaries =
+    private final Long2ObjectLinkedOpenHashMap<Section> cache =
             new Long2ObjectLinkedOpenHashMap<>();
+    // Fingerprints outlive the voxel data. Index each level independently.
+    private final Long2LongLinkedOpenHashMap summaries = new Long2LongLinkedOpenHashMap();
+    private final Long2ObjectOpenHashMap<CompletableFuture<@Nullable Section>> converting =
+            new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectLinkedOpenHashMap<CompletableFuture<@Nullable Terrain>> snapshots =
+            new Long2ObjectLinkedOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<Job> pending = new Long2ObjectOpenHashMap<>();
+    private final LongLinkedOpenHashSet relit = new LongLinkedOpenHashSet();
+    private final ArrayList<Job> generation = new ArrayList<>();
     final UUID world;
-    private final Map<Long, Job> pending = new LinkedHashMap<>();
-    // A superseded generation job still occupies a generation slot until its worker exits.
-    private final ArrayList<CompletableFuture<?>> generation = new ArrayList<>();
-    private long revision;
     private int reads;
     long bytes;
     int hits, loaded, saved, generated, failures;
 
     LodBackend(ServerLevel level) {
         this.level = level;
+        volume = new LodVolume(level);
         world = level.getServer().overworld().getDataStorage().computeIfAbsent(LodWorldId.TYPE).id;
         height = LevelHeightAccessor.create(level.getMinY(), level.getHeight());
         sectionCount = height.getSectionsCount();
@@ -65,71 +84,109 @@ final class LodBackend {
         storage = level.getChunkSource().chunkMap;
         sky = level.dimensionType().hasSkyLight();
         region = RegionalSkyLight.resolve(level);
+        pyramid = new LodPyramid(level, world, volume, this);
+        generator = new LodGenerator(level, () -> !closed);
     }
 
     private @Nullable ChunkAccess live(ChunkPos pos) {
         return level.getChunkSource().getChunkNow(pos.x(), pos.z());
     }
 
-    private record Summary(long revision, boolean live, boolean relit, long[][] levels) {}
-
-    void remember(long key, long revision, List<Integer> cells, long[] hashes) {
-        var summary = summaries.get(key);
-        if (summary == null || summary.revision != revision) return;
-        for (int i = 0; i < hashes.length; i++) {
-            if (hashes[i] == 0 || cells.get(i) == 0) continue;
-            int level = Integer.numberOfTrailingZeros(cells.get(i));
-            if (summary.levels[level] == null) summary.levels[level] = new long[sectionCount];
-            summary.levels[level][i] = hashes[i];
-        }
+    ServerLevel sourceLevel() {
+        return level;
     }
 
-    long validatedRevision(long key, List<Integer> cells, long[] hashes) {
-        var summary = summaries.getAndMoveToLast(key);
-        if (summary == null || summary.live != (live(ChunkPos.unpack(key)) != null)) return 0;
-        for (int i = 0; i < cells.size(); i++) {
-            int cell = cells.get(i);
-            if (cell == 0) continue;
-            var level = summary.levels[Integer.numberOfTrailingZeros(cell)];
-            if (level == null || hashes[i] == 0 || level[i] != hashes[i]) return 0;
-        }
+    @Nullable Section match(long key, long hash) {
+        if (hash == 0) return null;
+        var page = cache.getAndMoveToLast(key);
+        if (page == null || page.contentHash() != hash) return null;
         hits++;
-        return summary.revision;
+        return page;
     }
 
-    private static final class Entry {
-        final LodColumn column;
-        final boolean live, relit;
-        final BitSet dirty = new BitSet();
-
-        Entry(LodColumn column, boolean live, boolean relit) {
-            this.column = column;
-            this.live = live;
-            this.relit = relit;
-        }
+    void remember(Section section) {
+        summaries.putAndMoveToLast(section.key(), section.contentHash());
+        if (summaries.size() > 250_000) summaries.removeFirstLong();
     }
 
-    private final class Job {
-        final ChunkPos pos;
-        final long revision;
-        final CompletableFuture<@Nullable LodColumn> result = new CompletableFuture<>();
-        CompletableFuture<@Nullable LodColumn> work;
-        volatile boolean invalid;
-        boolean live, generating, generated;
-        int users = 1;
+    boolean published(Section page) {
+        return summaries.get(page.key()) == page.contentHash();
+    }
 
-        Job(ChunkPos pos, long revision) {
-            this.pos = pos;
-            this.revision = revision;
-        }
+    void prefetch(long key) {
+        if (!cache.containsKey(key) && !converting.containsKey(key)) pyramid.missed(key);
+    }
 
-        void invalidate() {
-            invalid = true;
-            if (!generating) {
-                reads--;
-                work.cancel(false);
+    void restore(Section page, boolean changed) {
+        long key = page.key();
+        if (changed) {
+            discard(key);
+            LodServer.refreshParent(this, key);
+        } else {
+            if (LodClipmap.level(key) == 0
+                    && page.minimum() == LodQuality.GENERATED
+                    && live(new ChunkPos(SectionPos.x(key), SectionPos.z(key))) != null) {
+                revisit(key);
+                return;
             }
-            result.cancel(false);
+            hits++;
+        }
+        install(page);
+    }
+
+    private void install(Section page) {
+        long key = page.key();
+        remember(page);
+        var old = cache.putAndMoveToLast(key, page);
+        if (old != null) bytes -= cost(old);
+        bytes += cost(page);
+        while (bytes > CACHE_BYTES || cache.size() > 131072) bytes -= cost(cache.removeFirst());
+    }
+
+    private static long cost(Section section) {
+        return 224L
+                + section.encodedSize()
+                + 4L * (section.palette().length + section.biomes().length);
+    }
+
+    void revisit(long key) {
+        if (!dirty.add(key)) return;
+        discard(key);
+        pyramid.invalidate(key);
+    }
+
+    // For the first overlap ring, refine from existing saves without charging generation slots.
+    void refine(Section parent) {
+        long key = parent.key();
+        if (LodClipmap.level(key) != 1 || parent.minimum() != LodQuality.PREDICTED) return;
+        int y = LodClipmap.y(key, 0) * 2;
+        for (int i = 0; i < 8; i++) {
+            if (y + (i >> 2) >= sectionCount || ((parent.quality() >> (i * 2)) & 3) != 0) continue;
+            long child =
+                    LodClipmap.key(
+                            0,
+                            2 * SectionPos.x(key) + (i & 1),
+                            y + (i >> 2),
+                            2 * SectionPos.z(key) + ((i >> 1) & 1),
+                            height.getMinSectionY());
+            if (cache.containsKey(child)) continue;
+            long column = ChunkPos.pack(SectionPos.x(child), SectionPos.z(child));
+            refine.computeIfAbsent(column, (long ignored) -> new BitSet()).set(y + (i >> 2));
+            if (refine.size() > 8192) refine.removeFirst();
+        }
+    }
+
+    private static final class Job {
+        final ChunkPos pos;
+        final boolean live, generating, background;
+        CompletableFuture<@Nullable Terrain> work;
+        volatile boolean invalid;
+
+        Job(ChunkPos pos, boolean live, boolean generating, boolean background) {
+            this.background = background;
+            this.pos = pos;
+            this.live = live;
+            this.generating = generating;
         }
     }
 
@@ -137,95 +194,182 @@ final class LodBackend {
         return generation.size();
     }
 
-    boolean canRead() {
-        return reads < MAX_READS;
+    int pendingTiles() {
+        return generator.pendingTiles();
     }
 
-    /** Release the viewer's interest if it leaves before a shared request completes. */
-    void release(long key, CompletionStage<@Nullable LodColumn> source) {
-        Job job = pending.get(key);
-        if (job != null && job.result == source && --job.users == 0)
-            pending.remove(key).invalidate();
+    int foreground() {
+        int count = 0;
+        for (var job : generation) if (!job.background) count++;
+        return count;
     }
 
-    /** No stage means backpressure. A stage completing with no column needs generation or lighting. */
-    @Nullable CompletionStage<@Nullable LodColumn> request(ChunkPos pos, boolean generate) {
-        long key = pos.pack();
-        var chunk = live(pos);
-        boolean loadedNow = chunk != null;
-        Job job = pending.get(key);
-        if (job != null && job.live != loadedNow) {
-            invalidate(key, -1);
-            job = null;
-        }
-        if (job != null) {
-            job.users++;
-            return job.result;
-        }
-        Entry entry = cache.getAndMoveToLast(key);
-        if (entry != null && entry.dirty.isEmpty() && entry.live == loadedNow) {
+    // A null future is backpressure. A null result needs an independently budgeted relight.
+    @Nullable CompletableFuture<@Nullable Section> request(
+            long key, boolean generate, boolean allowStart) {
+        return request(key, generate, allowStart, false);
+    }
+
+    private @Nullable CompletableFuture<@Nullable Section> request(
+            long key, boolean generate, boolean allowStart, boolean background) {
+        int level = LodClipmap.level(key);
+        var data = cache.getAndMoveToLast(key);
+        if (data != null) {
             hits++;
-            return CompletableFuture.completedFuture(entry.column);
+            return CompletableFuture.completedFuture(data);
         }
+        var ready = converting.get(key);
+        if (ready != null) return ready;
+        if (!pyramid.missed(key) || pyramid.busy() || converting.size() >= 4096) return null;
+        if (level > 0) {
+            if (coarseJobs >= 96) return null;
+            coarseJobs++;
+            ready = CompletableFuture.supplyAsync(() -> volume.build(key, null, null), COARSE);
+        } else {
+            var pos = new ChunkPos(SectionPos.x(key), SectionPos.z(key));
+            int y = SectionPos.y(key) - height.getMinSectionY();
+            var raw = source(pos, generate, allowStart, background);
+            if (raw == null) return null;
+            ready =
+                    raw.thenApplyAsync(
+                            t -> {
+                                if (t == null || t.light == null) return null;
+                                var quality =
+                                        t.generated
+                                                ? LodQuality.GENERATED
+                                                : LodQuality.AUTHORITATIVE;
+                                var page =
+                                        LodSection.fromSnapshot(
+                                                        t.blocks,
+                                                        y,
+                                                        palettes,
+                                                        t.light.pack(y, hasSky(pos), region, pos))
+                                                .wire(key, quality.uniform());
+                                page.contentHash();
+                                return page;
+                            },
+                            background ? BACKGROUND : CPU);
+        }
+        converting.put(key, ready);
+        return ready;
+    }
 
-        if (!generate && !canRead()) return null;
-        Job next = new Job(pos, ++revision);
-        next.live = loadedNow;
-        next.generating = generate;
+    @Nullable CompletableFuture<@Nullable Section> prepare(
+            long key, boolean slot, boolean background) {
+        long column = ChunkPos.pack(SectionPos.x(key), SectionPos.z(key));
+        var old = snapshots.get(column);
+        boolean relight =
+                LodClipmap.level(key) == 0
+                        && old != null
+                        && (old.resultNow() == null || old.resultNow().light == null);
+        return request(key, relight, !relight || slot, background);
+    }
+
+    /** Rebuild edits even when vanilla or a local capture currently covers the section. */
+    void maintain(int slots) {
+        int before = generating();
+        for (int i = 0, n = Math.min(128, dirty.size()); i < n; i++) {
+            long key = dirty.removeFirstLong();
+            var work = prepare(key, generating() - before < slots, false);
+            if (work == null
+                    || !work.isDone()
+                    || work.isCompletedExceptionally()
+                    || work.resultNow() == null) dirty.add(key);
+        }
+        // Keep the requested Y mask until each saved column has actually been examined.
+        // A fixed list of individual sections used to drop the tail on tall worlds.
+        int budget = 256;
+        for (int i = 0, n = Math.min(32, refine.size()); i < n && budget > 0; i++) {
+            long column = refine.firstLongKey();
+            var ys = refine.removeFirst();
+            for (int y = ys.nextSetBit(0); y >= 0 && budget > 0; y = ys.nextSetBit(y + 1)) {
+                long key =
+                        SectionPos.asLong(
+                                ChunkPos.getX(column),
+                                height.getMinSectionY() + y,
+                                ChunkPos.getZ(column));
+                if (request(key, false, true) != null) ys.clear(y);
+                budget--;
+            }
+            if (!ys.isEmpty()) refine.put(column, ys);
+        }
+        pyramid.flush(false);
+    }
+
+    /** Requests for different heights and viewers join one immutable vanilla snapshot. */
+    private @Nullable CompletableFuture<@Nullable Terrain> source(
+            ChunkPos pos, boolean generate, boolean allowStart, boolean background) {
+        long key = pos.pack();
+        Job running = pending.get(key);
+        if (running != null) return running.work;
+        var snapshot = snapshots.getAndMoveToLast(key);
+        if (snapshot != null) {
+            var raw = snapshot.resultNow();
+            if (!generate || (raw != null && raw.light != null)) return snapshot;
+        }
+        if (!allowStart || (!generate && reads >= MAX_READS)) return null;
+        // While terrain is in flight, leave slots available for other tiles.
+        if (generate && background && generator.pending(pos)) return null;
+        var chunk = live(pos);
+        var job = new Job(pos, chunk != null, generate, background);
+        pending.put(key, job);
         if (!generate) reads++;
-        pending.put(key, next);
         try {
             if (generate) {
-                next.work = relight(next);
-                generation.add(next.work);
-            } else if (chunk != null && chunk.isLightCorrect()) {
-                LodColumn previous =
-                        entry != null && entry.live && !entry.relit ? entry.column : null;
-                var dirty = previous == null ? null : (BitSet) entry.dirty.clone();
-                var light =
-                        LodLighting.Layers.capture(
-                                level.getChunkSource().getLightEngine(), pos, height);
-                if (dirty != null && hasSky(pos)) light.includeInheritedSky(dirty);
-                var blocks = snapshot(chunk, dirty);
-                next.work =
-                        CompletableFuture.supplyAsync(
-                                () ->
-                                        light.complete(blocks, hasSky(pos), false)
-                                                ? convert(next, previous, dirty, blocks, light)
-                                                : null,
-                                MiaExecutors.executor(MiaExecutors.Priority.REAL_CHUNK_CAPTURE));
+                job.work = relight(job);
+                generation.add(job);
             } else if (chunk != null) {
-                next.work = CompletableFuture.completedFuture(null);
-            } else {
-                next.work =
-                        disk(pos)
-                                .thenApplyAsync(
-                                        t ->
-                                                t == null || t.light == null
-                                                        ? null
-                                                        : convert(
-                                                                next, null, null, t.blocks,
-                                                                t.light),
-                                        CPU);
-            }
+                if (!chunk.isLightCorrect()) job.work = CompletableFuture.completedFuture(null);
+                else {
+                    var light =
+                            LodLightLayers.capture(
+                                    level.getChunkSource().getLightEngine(), pos, height);
+                    var blocks = snapshot(chunk);
+                    job.work =
+                            CompletableFuture.supplyAsync(
+                                    () ->
+                                            light.complete(blocks, hasSky(pos), false)
+                                                    ? new Terrain(blocks, light, false)
+                                                    : null,
+                                    MiaExecutors.executor(
+                                            MiaExecutors.Priority.REAL_CHUNK_CAPTURE));
+                }
+            } else job.work = disk(pos);
         } catch (RuntimeException failure) {
-            next.work = CompletableFuture.failedFuture(failure);
+            job.work = CompletableFuture.failedFuture(failure);
         }
-        return next.result;
+        return job.work;
     }
 
     private record Terrain(
-            LevelChunkSection[] blocks, LodLighting.@Nullable Layers light, boolean generated) {}
+            LevelChunkSection[] blocks, @Nullable LodLightLayers light, boolean generated) {}
 
     private boolean hasSky(ChunkPos pos) {
         return sky && (region == null || region.intersectsChunk(pos.x(), pos.z()));
     }
 
     private CompletableFuture<@Nullable Terrain> disk(ChunkPos pos) {
+        var known = terrain.get(pos.pack());
+        // Keep unfinished worldgen out of the read queue; relight will join it in its own slot.
+        if (known != null && !known.isCompletedExceptionally())
+            return known.isDone() ? known : CompletableFuture.completedFuture(null);
+        return storage.read(pos)
+                .thenApplyAsync(
+                        tag -> readSaved(pos, tag.orElse(null), height, palettes, hasSky(pos)),
+                        CPU);
+    }
+
+    // Reserve the whole read/generate chain before starting the next neighbor. Ordinary disk
+    // probes (mostly misses) must never evict an adjacent column's lighting neighborhood.
+    private CompletableFuture<Terrain> neighbor(ChunkPos pos, Job job) {
+        var center = job.pos;
+        var live = live(pos);
+        if (live != null)
+            return CompletableFuture.completedFuture(new Terrain(snapshot(live), null, false));
         long key = pos.pack();
         var old = terrain.get(key);
         if (old != null && !old.isCompletedExceptionally()) return old;
-        if (terrain.size() >= 128) {
+        if (terrain.size() >= 256) {
             var entries = terrain.values().iterator();
             while (entries.hasNext())
                 if (entries.next().isDone()) {
@@ -233,72 +377,54 @@ final class LodBackend {
                     break;
                 }
         }
+        // Join ordinary reads too. A completed miss reserves generation without rereading the file.
+        var readJob = pending.get(key);
         var read =
-                storage.read(pos)
-                        .thenApplyAsync(
-                                tag ->
-                                        readSaved(
-                                                pos,
-                                                tag.orElse(null),
-                                                height,
-                                                palettes,
-                                                hasSky(pos)),
-                                CPU);
-        terrain.put(key, read);
-        return read;
+                readJob != null && !readJob.generating
+                        ? readJob.work
+                        : snapshots.getAndMoveToLast(key);
+        if (read == null) read = disk(pos);
+        var shared =
+                read.thenComposeAsync(
+                        saved -> {
+                            if (closed) throw new CancellationException();
+                            if (saved != null) return CompletableFuture.completedFuture(saved);
+                            return generator
+                                    .generate(pos, center, job.background ? BACKGROUND : CPU)
+                                    .thenApply(blocks -> new Terrain(blocks, null, true));
+                        },
+                        level.getServer());
+        // A lighting border lacks decorations from the next tile. Only cache tile interiors
+        // as future origins. The generator still shares the border inside its own tile.
+        if ((pos.x() >> 2) == (center.x() >> 2) && (pos.z() >> 2) == (center.z() >> 2))
+            terrain.put(key, shared);
+        return shared;
     }
 
-    // Resolve one missing neighbor at a time per generation slot. Disk and generation workers never
-    // wait for each other. An overlapping job may already be generating the same chunk.
-    private CompletableFuture<Terrain> neighbor(Job job, ChunkPos pos) {
-        if (job.invalid) throw new CancellationException();
-        var live = live(pos);
-        if (live != null)
-            return CompletableFuture.completedFuture(
-                    new Terrain(snapshot(live, null), null, false));
-        var read = disk(pos);
-        return read.thenComposeAsync(
-                saved -> {
-                    if (job.invalid) throw new CancellationException();
-                    if (saved != null) return CompletableFuture.completedFuture(saved);
-                    var shared = terrain.get(pos.pack());
-                    if (shared != null && shared != read) return neighbor(job, pos);
-                    var generated =
-                            LodGenerator.generate(level, pos, () -> !closed)
-                                    .thenApply(
-                                            chunk -> new Terrain(chunk.getSections(), null, true));
-                    terrain.put(pos.pack(), generated);
-                    return generated;
-                },
-                level.getServer());
-    }
-
-    private CompletableFuture<LodColumn> relight(Job job) {
+    private CompletableFuture<Terrain> relight(Job job) {
         var blocks = new LevelChunkSection[9][];
-        CompletableFuture<Void> ready = CompletableFuture.completedFuture(null);
+        var origin = neighbor(job.pos, job);
+        var ready = new CompletableFuture<?>[9];
         for (int i = 0; i < 9; i++) {
             int index = i;
             var pos = new ChunkPos(job.pos.x() + i % 3 - 1, job.pos.z() + i / 3 - 1);
-            ready =
-                    ready.thenComposeAsync(
-                            _ ->
-                                    neighbor(job, pos)
-                                            .thenAccept(
-                                                    t -> {
-                                                        blocks[index] = t.blocks;
-                                                        if (index == 4) job.generated = t.generated;
-                                                    }),
-                            level.getServer());
+            ready[i] =
+                    (index == 4 ? origin : neighbor(pos, job))
+                            .thenAccept(
+                                    t -> {
+                                        blocks[index] = t.blocks;
+                                    });
         }
-        return ready.thenApplyAsync(
-                _ -> {
-                    if (job.invalid) throw new CancellationException();
-                    var light =
-                            new LodLighting(job.pos, height, region)
-                                    .calculate(blocks, palettes, sky);
-                    return convert(job, null, null, blocks[4], light);
-                },
-                CPU);
+        return CompletableFuture.allOf(ready)
+                .thenApplyAsync(
+                        _ -> {
+                            if (job.invalid) throw new CancellationException();
+                            var light =
+                                    new LodLighting(job.pos, height, region)
+                                            .calculate(blocks, palettes, sky);
+                            return new Terrain(blocks[4], light, origin.resultNow().generated);
+                        },
+                        job.background ? BACKGROUND : CPU);
     }
 
     private static @Nullable Terrain readSaved(
@@ -315,12 +441,12 @@ final class LodBackend {
             throw new IllegalArgumentException(
                     "Unexpected source chunk coordinates or data version");
         ChunkStatus status = tag.read("Status", ChunkStatus.CODEC).orElseThrow();
-        if (!status.isOrAfter(ChunkStatus.SURFACE)) return null;
+        if (!status.isOrAfter(ChunkStatus.FEATURES)) return null;
         int minSection = height.getMinSectionY(), sectionCount = height.getSectionsCount();
         var blocks = new LevelChunkSection[sectionCount];
         var light =
                 status.isOrAfter(ChunkStatus.LIGHT) && tag.getBooleanOr("isLightOn", false)
-                        ? new LodLighting.Layers(sectionCount)
+                        ? new LodLightLayers(sectionCount)
                         : null;
         for (var raw : tag.getList("sections").orElseThrow()) {
             var section = raw.asCompound().orElseThrow();
@@ -348,126 +474,123 @@ final class LodBackend {
         return new Terrain(blocks, light, false);
     }
 
-    private LevelChunkSection[] snapshot(ChunkAccess chunk, @Nullable BitSet dirty) {
-        var result = new LevelChunkSection[sectionCount];
+    private LevelChunkSection[] snapshot(ChunkAccess chunk) {
+        var blocks = new LevelChunkSection[sectionCount];
         for (int i = 0; i < sectionCount; i++) {
-            if ((dirty == null || dirty.get(i)) && !chunk.getSection(i).hasOnlyAir())
-                result[i] = chunk.getSection(i).copy();
+            var section = chunk.getSection(i);
+            if (!section.hasOnlyAir()) blocks[i] = section.copy();
         }
-        return result;
+        return blocks;
     }
 
-    private LodColumn convert(
-            Job job,
-            @Nullable LodColumn previous,
-            @Nullable BitSet dirty,
-            LevelChunkSection[] blocks,
-            LodLighting.Layers light) {
-        var sections = new LodSection[sectionCount];
-        boolean skylit = hasSky(job.pos);
-        for (int i = 0; i < sectionCount; i++) {
-            if (dirty != null && !dirty.get(i)) continue;
-            var part = blocks[i];
-            var data = part == null ? LodSection.AIR : LodSection.from(part.getStates());
-            int biome =
-                    data == LodSection.AIR
-                            ? 0
-                            : palettes.biomeStrategy()
-                                    .globalMap()
-                                    .getIdOrThrow(part.getNoiseBiome(2, 2, 2));
-            sections[i] = data.withEnvironment(biome, light.pack(i, skylit, region, job.pos));
-        }
-        return new LodColumn(job.revision, previous, sections);
-    }
-
-    // Only locally relit columns depend on the surrounding snapshots. The neighboring
-    // terrain itself is still valid and can be reused by the next job.
     boolean invalidateNeighbor(long key) {
         var job = pending.get(key);
-        var entry = cache.get(key);
-        var summary = summaries.get(key);
-        if ((job == null || !job.generating)
-                && (entry == null || !entry.relit)
-                && (summary == null || !summary.relit)) return false;
-        invalidateColumn(key, -1);
+        if (!relit.contains(key) && (job == null || !job.generating)) return false;
+        invalidate(key, 0, -1);
         return true;
     }
 
-    /** A full invalidation also covers load, save and unload transitions. */
-    void invalidate(long key, int section) {
+    void invalidate(long key, int first, int last) {
         terrain.remove(key);
-        invalidateColumn(key, section);
-    }
-
-    private void invalidateColumn(long key, int section) {
-        summaries.remove(key);
-        Job job = pending.remove(key);
-        if (job != null) job.invalidate();
-        Entry entry = cache.get(key);
-        if (entry == null) return;
-        if (entry.live && section >= 0 && section < sectionCount) entry.dirty.set(section);
-        else {
-            cache.remove(key);
-            bytes -= entry.column.bytes();
+        snapshots.remove(key);
+        var job = pending.remove(key);
+        if (job != null) {
+            job.invalid = true;
+            if (!job.generating) reads--;
+        }
+        int x = ChunkPos.getX(key), z = ChunkPos.getZ(key);
+        if (last < 0) relit.remove(key);
+        int end = last < 0 ? sectionCount : Math.min(last + 1, sectionCount);
+        for (int i = first; i < end; i++) {
+            long section = SectionPos.asLong(x, height.getMinSectionY() + i, z);
+            discard(section);
+            pyramid.invalidate(section);
+            dirty.add(section);
         }
     }
 
-    /** Poll only bounded in-flight work. Never wait for disk, worldgen or conversions on a tick. */
+    /** Only the server thread publishes worker results. Invalidation unlinks stale futures first. */
     void tick() {
-        generation.removeIf(CompletableFuture::isDone);
-        var it = pending.values().iterator();
-        while (it.hasNext()) {
-            Job job = it.next();
+        pyramid.drain();
+        generation.removeIf(job -> job.work.isDone());
+        for (var it = pending.values().iterator(); it.hasNext(); ) {
+            var job = it.next();
             if (!job.work.isDone()) continue;
             it.remove();
-            boolean loadedNow = live(job.pos) != null;
-            if (job.live != loadedNow) {
-                job.invalidate();
+            if (!job.generating) reads--;
+            if (job.work.isCompletedExceptionally()) {
+                failed(job.pos, job.work.exceptionNow());
                 continue;
             }
-            if (!job.generating) reads--;
-            try {
-                LodColumn result = job.work.getNow(null);
-                if (result == null) {
-                    job.result.complete(null);
-                    continue;
-                }
-                if (job.live) loaded++;
-                else if (job.generated) generated++;
-                else saved++;
-                summaries.putAndMoveToLast(
-                        job.pos.pack(),
-                        new Summary(result.revision(), job.live, job.generating, new long[5][]));
-                if (summaries.size() > Math.min(32768, 1_000_000 / sectionCount))
-                    summaries.removeFirst();
-                Entry old =
-                        cache.putAndMoveToLast(
-                                job.pos.pack(), new Entry(result, job.live, job.generating));
-                bytes += result.bytes() - (old == null ? 0 : old.column.bytes());
-                while (bytes > CACHE_BYTES || cache.size() > 8192)
-                    bytes -= cache.removeFirst().column.bytes();
-                job.result.complete(result);
-            } catch (RuntimeException failure) {
-                failures++;
-                if (failures <= 3 || failures % 100 == 0)
-                    LOGGER.warn(
-                            "LOD request failed for {} in {}",
-                            job.pos,
-                            storage.storageInfo(),
-                            failure);
-                job.result.completeExceptionally(failure);
+            snapshots.putAndMoveToLast(job.pos.pack(), job.work);
+            if (snapshots.size() > 512) snapshots.removeFirst();
+            var raw = job.work.resultNow();
+            if (raw == null || raw.light == null) continue;
+            if (job.live) loaded++;
+            else if (raw.generated && !job.generating) hits++; // Already lit tile snapshot.
+            else if (raw.generated) generated++;
+            else saved++;
+            if (job.generating) {
+                relit.addAndMoveToLast(job.pos.pack());
+                if (relit.size() > 16384) relit.removeFirstLong();
+                if (!job.live)
+                    terrain.replace(job.pos.pack(), CompletableFuture.completedFuture(raw));
             }
         }
+        for (var it = converting.long2ObjectEntrySet().fastIterator(); it.hasNext(); ) {
+            var entry = it.next();
+            var future = entry.getValue();
+            if (!future.isDone()) continue;
+            long key = entry.getLongKey();
+            it.remove();
+            int level = LodClipmap.level(key);
+            if (level > 0) coarseJobs--;
+            if (future.isCompletedExceptionally()) {
+                if (level > 0 && !future.isCancelled())
+                    failed(
+                            new ChunkPos(SectionPos.x(key), SectionPos.z(key)),
+                            future.exceptionNow());
+                continue;
+            }
+            var section = future.resultNow();
+            if (section == null) continue;
+            install(section);
+            dirty.remove(key);
+            pyramid.stage(section);
+        }
+    }
+
+    private void failed(ChunkPos pos, Throwable failure) {
+        failures++;
+        if (failures <= 3 || failures % 100 == 0)
+            LOGGER.warn("LOD request failed for {} in {}", pos, storage.storageInfo(), failure);
+    }
+
+    private void discard(long key) {
+        summaries.remove(key);
+        var job = converting.remove(key);
+        if (job != null && LodClipmap.level(key) > 0) {
+            job.cancel(false);
+            coarseJobs--;
+        }
+        var old = cache.remove(key);
+        if (old != null) bytes -= cost(old);
     }
 
     void close() {
         closed = true;
-        terrain.clear();
-        pending.values().forEach(Job::invalidate);
+        pending.values().forEach(job -> job.invalid = true);
         pending.clear();
+        converting.clear();
+        snapshots.clear();
+        terrain.clear();
         generation.clear();
+        relit.clear();
         cache.clear();
         summaries.clear();
+        dirty.clear();
+        refine.clear();
+        pyramid.close();
         bytes = 0;
     }
 }

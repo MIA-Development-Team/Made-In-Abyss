@@ -35,7 +35,9 @@ public final class MiaExecutors {
 
     public enum Priority {
         REAL_CHUNK_CAPTURE(0),
-        LOD_LOAD(1);
+        LOD_LOAD(1),
+        LOD_COARSE(2),
+        LOD_BACKGROUND(3);
 
         private final int order;
 
@@ -50,6 +52,18 @@ public final class MiaExecutors {
 
     public static Executor executor(Priority priority) {
         return task -> execute(priority, task);
+    }
+
+    public static int workerCount() {
+        return CPU.getMaximumPoolSize();
+    }
+
+    public static int activeWorkers() {
+        return CPU.getActiveCount();
+    }
+
+    public static boolean backlogged() {
+        return CPU.getQueue().size() >= workerCount() * 8;
     }
 
     /** Applies the live config without rebuilding the queue or interrupting active tasks. */

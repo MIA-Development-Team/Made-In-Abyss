@@ -2,6 +2,7 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.compat.MiaMods;
 import com.altnoir.mementoinabyss.compat.sodium.SodiumLodCompat;
+import com.altnoir.mementoinabyss.impl.lod.LodFluid;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -12,6 +13,7 @@ import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.BiomeColors;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -43,12 +45,11 @@ final class LodMaterials {
         Direction.SOUTH
     };
     private static final int LAYER_WORDS = 8;
+    private static final int FLUID_WORD = 2 * LAYER_WORDS - 1; // Unused first overlay's light field
     final LodBuffer table = new LodBuffer(6 * 2 * LAYER_WORDS);
 
-    private record Material(int state, int biome) {}
-
-    private final Map<Material, Integer> byState = new HashMap<>();
-    private final List<Material> states = new ArrayList<>();
+    private final Map<Integer, Integer> byState = new HashMap<>();
+    private final List<Integer> states = new ArrayList<>();
     private final Set<TextureAtlasSprite> sprites = new HashSet<>();
     private int resolved;
 
@@ -56,18 +57,22 @@ final class LodMaterials {
         table.allocate(); // zero denotes air
     }
 
-    int id(int state, int biome) {
-        var colors = Minecraft.getInstance().getBlockColors();
-        var key =
-                new Material(
-                        state, colors.getTintSources(Block.stateById(state)).isEmpty() ? 0 : biome);
-        Integer existing = byState.get(key);
+    int id(int state) {
+        int kind = LodFluid.kind(state);
+        int bed = kind == 0 ? 0 : LodFluid.bed(state);
+        Integer existing = byState.get(state);
         if (existing != null) return existing;
+        int bedMaterial = bed == 0 ? 0 : id(bed);
         // Reserve 0xffff for an untextured solid if the stream exhausts the 16-bit palette.
         if (table.size() == 0xffff) return 0xffff;
         int slot = table.allocate();
-        byState.put(key, slot);
-        states.add(key);
+        if (kind != 0) {
+            // Install geometry immediately, even if sprite resolution is deferred to a later frame.
+            table.get(slot)[FLUID_WORD] =
+                    LodFluid.interval(state, LodFluid.block(state).getFluidState(), bedMaterial);
+        }
+        byState.put(state, slot);
+        states.add(state);
         return slot;
     }
 
@@ -77,7 +82,10 @@ final class LodMaterials {
 
     void reload() {
         for (int i = 1; i <= resolved; i++) {
-            Arrays.fill(table.get(i), 0);
+            var data = table.get(i);
+            int interval = data[FLUID_WORD];
+            Arrays.fill(data, 0);
+            if (LodFluid.kind(interval) != 0) data[FLUID_WORD] = interval;
             table.dirty.set(i);
         }
         sprites.clear();
@@ -93,13 +101,17 @@ final class LodMaterials {
             for (TextureAtlasSprite sprite : sprites) SodiumLodCompat.markSpriteActive(sprite);
     }
 
-    private void resolve(
-            ClientLevel level, Material material, int slot, CardinalLighting lighting) {
+    private void resolve(ClientLevel level, int material, int slot, CardinalLighting lighting) {
         var mc = Minecraft.getInstance();
         var modelSet = mc.getModelManager().getBlockStateModelSet();
-        var state = Block.stateById(material.state);
-        var biome = level.registryAccess().lookupOrThrow(Registries.BIOME).byId(material.biome);
+        boolean liquid = LodFluid.kind(material) != 0;
+        var state = liquid ? LodFluid.block(material) : Block.stateById(material);
+        var biome = level.registryAccess().lookupOrThrow(Registries.BIOME).byId(0);
         var view = new TintView(biome, state, lighting);
+        if (liquid) {
+            resolveFluid(slot, state, view, lighting);
+            return;
+        }
         List<BlockStateModelPart> parts = new ArrayList<>();
         modelSet.get(state)
                 .collectParts(view, BlockPos.ZERO, state, RandomSource.create(0L), parts);
@@ -130,6 +142,7 @@ final class LodMaterials {
                     for (var quad : part.getQuads(pass == 0 ? direction : null)) {
                         if (quad.direction() != direction || layers == 2) continue;
                         var info = quad.materialInfo();
+                        view.channel = 0;
                         int tint = quad.bakedColors().color(0);
                         if (info.isTinted()) {
                             var source = mc.getBlockColors().getTintSource(state, info.tintIndex());
@@ -148,7 +161,7 @@ final class LodMaterials {
                                 offset + layers++ * LAYER_WORDS,
                                 info.sprite(),
                                 quad,
-                                tint,
+                                (tint & 0xffffff) | (view.channel << 24),
                                 shade,
                                 properties | info.lightEmission() << 24,
                                 info.ambientOcclusion() && ao);
@@ -165,6 +178,35 @@ final class LodMaterials {
                         lighting.byFace(direction),
                         properties,
                         emission == 0);
+        }
+        table.dirty.set(slot);
+    }
+
+    private void resolveFluid(int slot, BlockState state, TintView view, CardinalLighting light) {
+        var fluid = state.getFluidState();
+        var model = Minecraft.getInstance().getModelManager().getFluidStateModelSet().get(fluid);
+        var source = model.fluidTintSource();
+        // Biome water colors may be 24-bit RGB. The animated atlas supplies the opacity.
+        int tint = source == null ? -1 : source.colorInWorld(fluid, state, view, BlockPos.ZERO);
+        int[] data = table.get(slot);
+        int properties = (255 << 16) | (state.getLightEmission(view, BlockPos.ZERO) << 8);
+        for (int face = 0; face < FACES.length; face++) {
+            var direction = FACES[face];
+            boolean side = direction.getAxis() != Direction.Axis.Y;
+            var sprite =
+                    side || (direction == Direction.UP && !fluid.isSource())
+                            ? model.flowingMaterial().sprite()
+                            : model.stillMaterial().sprite();
+            float shade = light.byFace(direction) * (side ? light.up() : 1);
+            writeLayer(
+                    data,
+                    face * 2 * LAYER_WORDS,
+                    sprite,
+                    null,
+                    (tint & 0xffffff) | (view.channel << 24),
+                    shade,
+                    properties,
+                    false);
         }
         table.dirty.set(slot);
     }
@@ -207,12 +249,30 @@ final class LodMaterials {
     }
 
     /** Resolve vanilla tint providers against the source section, even on a remote server. */
-    private record TintView(
-            @Nullable Biome biome, BlockState state, CardinalLighting cardinalLighting)
-            implements BlockAndTintGetter {
+    private static final class TintView implements BlockAndTintGetter {
+        private final @Nullable Biome biome;
+        private final BlockState state;
+
+        @lombok.Getter
+        @lombok.experimental.Accessors(fluent = true)
+        private final CardinalLighting cardinalLighting;
+
+        private int channel;
+
+        private TintView(@Nullable Biome biome, BlockState state, CardinalLighting lighting) {
+            this.biome = biome;
+            this.state = state;
+            cardinalLighting = lighting;
+        }
+
         @Override
         public int getBlockTint(BlockPos pos, ColorResolver resolver) {
-            return biome == null ? -1 : resolver.getColor(biome, pos.getX(), pos.getZ());
+            if (resolver == BiomeColors.GRASS_COLOR_RESOLVER) channel = 1;
+            else if (resolver == BiomeColors.FOLIAGE_COLOR_RESOLVER) channel = 2;
+            else if (resolver == BiomeColors.DRY_FOLIAGE_COLOR_RESOLVER) channel = 3;
+            else if (resolver == BiomeColors.WATER_COLOR_RESOLVER) channel = 4;
+            else return biome == null ? -1 : resolver.getColor(biome, pos.getX(), pos.getZ());
+            return -1;
         }
 
         @Override

@@ -38,28 +38,45 @@ public record OverworldAbyssCaveGuard(
     public double compute(FunctionContext context) {
         double weight = shape.outerWeight(context.blockX(), context.blockZ());
         if (weight == 0) return input.compute(context);
-        double depthBlocks = depth.compute(context) * 24;
-        double skin =
-                (1 - OverworldAbyssShape.smooth((depthBlocks - 8) / 16))
-                        * OverworldAbyssShape.smooth(weight / 0.05);
+        double skin = skin(depth.compute(context), weight);
         if (skin == 0) return input.compute(context);
         if (skin == 1) return solid.compute(context);
         return OverworldAbyssShape.lerp(skin, input.compute(context), solid.compute(context));
     }
 
+    private static double skin(double depth, double weight) {
+        return (1 - OverworldAbyssShape.smooth((depth * 24 - 8) / 16))
+                * OverworldAbyssShape.smooth(weight / 0.05);
+    }
+
     @Override
     public void fillArray(double[] out, ContextProvider p) {
-        double[] solidValues = new double[out.length], depthValues = new double[out.length];
-        input.fillArray(out, p);
-        solid.fillArray(solidValues, p);
-        depth.fillArray(depthValues, p);
-        for (int i = 0; i < out.length; i++) {
-            var context = p.forIndex(i);
-            double weight = shape.outerWeight(context.blockX(), context.blockZ());
-            double skin =
-                    (1 - OverworldAbyssShape.smooth((depthValues[i] * 24 - 8) / 16))
-                            * OverworldAbyssShape.smooth(weight / 0.05);
-            out[i] = OverworldAbyssShape.lerp(skin, out[i], solidValues[i]);
+        // Reuse the depth buffer for the blend weights. Preserve bulk evaluation of
+        // the child graphs so vanilla CacheOnce and C2ME see the original array indices.
+        try (var buffer = DensityBuffer.take(out.length)) {
+            double[] weights = buffer.values;
+            depth.fillArray(weights, p);
+            boolean caves = false, rock = false;
+            for (int i = 0; i < out.length; i++) {
+                var context = p.forIndex(i);
+                double weight = shape.outerWeight(context.blockX(), context.blockZ());
+                double skin = skin(weights[i], weight);
+                weights[i] = skin;
+                caves |= skin < 1;
+                rock |= skin > 0;
+            }
+            if (!caves) {
+                solid.fillArray(out, p);
+                return;
+            }
+            input.fillArray(out, p);
+            if (!rock) return;
+            try (var rocks = DensityBuffer.take(out.length)) {
+                double[] solidValues = rocks.values;
+                solid.fillArray(solidValues, p);
+                for (int i = 0; i < out.length; i++)
+                    out[i] = OverworldAbyssShape.lerp(weights[i], out[i], solidValues[i]);
+            }
         }
     }
 

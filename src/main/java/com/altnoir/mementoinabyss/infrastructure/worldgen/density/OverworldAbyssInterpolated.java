@@ -60,6 +60,10 @@ public final class OverworldAbyssInterpolated implements DensityFunction {
                         input, cellWidth, cellHeight, System.identityHashCode(blender));
     }
 
+    boolean chunkBound() {
+        return boundBlender != null;
+    }
+
     public OverworldAbyssInterpolated withBlender(Blender blender) {
         return new OverworldAbyssInterpolated(input, cellWidth, cellHeight, blender);
     }
@@ -70,59 +74,80 @@ public final class OverworldAbyssInterpolated implements DensityFunction {
 
     @Override
     public double compute(FunctionContext context) {
-        int x = Math.floorDiv(context.blockX(), cellWidth) * cellWidth;
-        int y = Math.floorDiv(context.blockY(), cellHeight) * cellHeight;
-        int z = Math.floorDiv(context.blockZ(), cellWidth) * cellWidth;
-        Cell cell = cache.get();
+        int x = context.blockX(), y = context.blockY(), z = context.blockZ();
+        int dx = Math.floorMod(x, cellWidth), dy = Math.floorMod(y, cellHeight);
+        int dz = Math.floorMod(z, cellWidth);
         Blender blender = boundBlender == null ? context.getBlender() : boundBlender;
-        if (!cell.valid || cell.x != x || cell.y != y || cell.z != z || cell.blender != blender) {
-            boolean sameColumn =
-                    cell.valid && cell.x == x && cell.z == z && cell.blender == blender;
-            boolean down = sameColumn && cell.y == y + cellHeight;
-            boolean up = sameColumn && cell.y + cellHeight == y;
-            // A descending surface scan shares a complete face with the preceding lattice cell.
-            // Reuse it instead of evaluating the world's blended noise eight times per Y step.
-            if (down) {
-                cell.values[2] = cell.values[0];
-                cell.values[3] = cell.values[1];
-                cell.values[6] = cell.values[4];
-                cell.values[7] = cell.values[5];
-            } else if (up) {
-                cell.values[0] = cell.values[2];
-                cell.values[1] = cell.values[3];
-                cell.values[4] = cell.values[6];
-                cell.values[5] = cell.values[7];
+        Cell cell = cache.get();
+        int corners = horizontalCorners(dx, dz);
+        load(cell, x - dx, y - dy, z - dz, blender, dy == 0 ? corners & 0x33 : corners);
+        return cell.interpolate(
+                dx / (double) cellWidth, dy / (double) cellHeight, dz / (double) cellWidth);
+    }
+
+    // Only the pre-cave rock envelope is trilinear. A non-positive set of contributing
+    // corners excludes the entire segment. Mixed cells keep the original Y order and test.
+    int rockHeight(int x, int z, int minY, int maxY) {
+        int dx = Math.floorMod(x, cellWidth), dz = Math.floorMod(z, cellWidth);
+        int corners = horizontalCorners(dx, dz);
+        double tx = dx / (double) cellWidth, tz = dz / (double) cellWidth;
+        // Vanilla FindTopSurface samples SinglePointContext even when the caller is a NoiseChunk.
+        Blender blender = boundBlender == null ? Blender.empty() : boundBlender;
+        Cell cell = cache.get();
+        for (int top = maxY - 1; top >= minY; ) {
+            int bottom = Math.floorDiv(top, cellHeight) * cellHeight;
+            load(cell, x - dx, bottom, z - dz, blender, corners);
+            if (cell.hasRock(corners)) {
+                for (int y = top; y >= Math.max(bottom, minY); y--) {
+                    if (cell.interpolate(tx, (y - bottom) / (double) cellHeight, tz) > 0)
+                        return y + 1;
+                }
             }
-            cell.valid = false;
-            for (int dz = 0; dz < 2; dz++)
-                for (int dy = up ? 1 : 0; dy < (down ? 1 : 2); dy++)
-                    for (int dx = 0; dx < 2; dx++)
-                        cell.values[dx + 2 * dy + 4 * dz] =
-                                sample(
-                                        cell,
-                                        x + dx * cellWidth,
-                                        y + dy * cellHeight,
-                                        z + dz * cellWidth,
-                                        blender);
+            top = bottom - 1;
+        }
+        return minY + 1;
+    }
+
+    // Corner bit index = X + 2*Y + 4*Z. Grid planes need only their near side.
+    private static int horizontalCorners(int dx, int dz) {
+        return (dx == 0 ? 0x55 : 0xff) & (dz == 0 ? 0x0f : 0xff);
+    }
+
+    private void load(Cell cell, int x, int y, int z, Blender blender, int corners) {
+        if (cell.x != x || cell.z != z || cell.blender != blender) {
+            cell.valid = 0;
             cell.x = x;
-            cell.y = y;
             cell.z = z;
             cell.blender = blender;
-            cell.valid = true;
+        } else if (cell.y != y) {
+            // Transfer just the populated part of the shared face on a vertical walk.
+            double[] v = cell.values;
+            if (cell.y == y + cellHeight) {
+                v[2] = v[0];
+                v[3] = v[1];
+                v[6] = v[4];
+                v[7] = v[5];
+                cell.valid = (cell.valid & 0x33) << 2;
+            } else if (cell.y + cellHeight == y) {
+                v[0] = v[2];
+                v[1] = v[3];
+                v[4] = v[6];
+                v[5] = v[7];
+                cell.valid = (cell.valid & 0xcc) >>> 2;
+            } else cell.valid = 0;
         }
-        double[] v = cell.values;
-        return Mth.lerp3(
-                (context.blockX() - x) / (double) cellWidth,
-                (context.blockY() - y) / (double) cellHeight,
-                (context.blockZ() - z) / (double) cellWidth,
-                v[0],
-                v[1],
-                v[2],
-                v[3],
-                v[4],
-                v[5],
-                v[6],
-                v[7]);
+        cell.y = y;
+        for (int missing = corners & ~cell.valid; missing != 0; missing &= missing - 1) {
+            int i = Integer.numberOfTrailingZeros(missing);
+            cell.values[i] =
+                    sample(
+                            cell,
+                            x + (i & 1) * cellWidth,
+                            y + ((i >> 1) & 1) * cellHeight,
+                            z + (i >> 2) * cellWidth,
+                            blender);
+        }
+        cell.valid |= corners;
     }
 
     private double sample(Cell cell, int x, int y, int z, Blender blender) {
@@ -172,11 +197,30 @@ public final class OverworldAbyssInterpolated implements DensityFunction {
     }
 
     private static final class Cell {
-        boolean valid;
+        int valid;
         int x, y, z;
-        Blender blender;
+        @Nullable Blender blender;
         final double[] values = new double[8];
-        final Nodes nodes;
+        final @Nullable Nodes nodes;
+
+        boolean hasRock(int corners) {
+            for (int bits = corners; bits != 0; bits &= bits - 1)
+                if (values[Integer.numberOfTrailingZeros(bits)] > 0) return true;
+            return false;
+        }
+
+        // Keep Mth.lerp3's X, Y, Z order, without reading any unsampled corner.
+        double interpolate(double x, double y, double z) {
+            double near = plane(0, x, y);
+            return z == 0 ? near : Mth.lerp(z, near, plane(4, x, y));
+        }
+
+        private double plane(int i, double x, double y) {
+            double bottom = x == 0 ? values[i] : Mth.lerp(x, values[i], values[i + 1]);
+            if (y == 0) return bottom;
+            double top = x == 0 ? values[i + 2] : Mth.lerp(x, values[i + 2], values[i + 3]);
+            return Mth.lerp(y, bottom, top);
+        }
 
         Cell(boolean immutableNoise) {
             nodes = immutableNoise ? new Nodes() : null;

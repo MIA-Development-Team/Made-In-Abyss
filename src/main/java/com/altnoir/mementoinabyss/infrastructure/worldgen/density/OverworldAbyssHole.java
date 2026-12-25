@@ -2,6 +2,7 @@ package com.altnoir.mementoinabyss.infrastructure.worldgen.density;
 
 import com.mojang.serialization.Codec;
 import com.mojang.serialization.codecs.RecordCodecBuilder;
+import java.util.Arrays;
 import net.minecraft.util.KeyDispatchDataCodec;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.DensityFunctions;
@@ -203,18 +204,36 @@ public record OverworldAbyssHole(
 
     @Override
     public void fillArray(double[] output, ContextProvider provider) {
-        if (composed && !surfaceOutput) {
+        if (!composed || surfaceOutput) {
+            provider.fillAllDirectly(output, this);
+            return;
+        }
+        // Providers can describe a whole cell or an arbitrary list. Classify the actual
+        // coordinates, then ask only the contributing graphs to fill a complete array.
+        boolean shaft = false, terrain = false, outside = false;
+        double radius2 = (double) shape.radius() * shape.radius();
+        for (int i = 0; i < output.length; i++) {
+            var c = provider.forIndex(i);
+            int x = c.blockX(), z = c.blockZ();
+            if (!shape.affects(x, z)) outside = true;
+            else if ((double) x * x + (double) z * z <= radius2) shaft = true;
+            else terrain = true;
+            if (terrain && outside) break;
+        }
+        if (!terrain && !outside) {
+            Arrays.fill(output, -1);
+            return;
+        }
+        if (terrain) {
             surface.fillArray(output, provider);
-            boolean outside = false;
-            for (int i = 0; i < output.length; i++) {
-                var context = provider.forIndex(i);
-                if (!shape.affects(context.blockX(), context.blockZ())) {
-                    outside = true;
-                    break;
-                }
-            }
-            double[] original = outside ? new double[output.length] : null;
-            if (outside) input.fillArray(original, provider);
+            if (!outside && !shaft && roughWall) return;
+        } else {
+            input.fillArray(output, provider);
+            if (!shaft) return;
+        }
+        try (var buffer = terrain && outside ? DensityBuffer.take(output.length) : null) {
+            double[] original = buffer == null ? null : buffer.values;
+            if (original != null) input.fillArray(original, provider);
             for (int i = 0; i < output.length; i++) {
                 var context = provider.forIndex(i);
                 double distance = shape.distance(context.blockX(), context.blockZ());
@@ -224,9 +243,7 @@ public record OverworldAbyssHole(
                 else if (!roughWall && distance < 2.0 * shape.radius())
                     output[i] = Math.min(output[i], (distance - shape.radius() - 2) / 16.0);
             }
-            return;
         }
-        provider.fillAllDirectly(output, this);
     }
 
     @Override

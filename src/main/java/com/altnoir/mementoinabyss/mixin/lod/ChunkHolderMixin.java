@@ -18,6 +18,6 @@ abstract class ChunkHolderMixin {
             LightLayer layer, int chunkY, CallbackInfoReturnable<Boolean> ci) {
         var chunk = ((ChunkHolder) (Object) this).getChunkIfPresent(ChunkStatus.FULL);
         if (chunk instanceof LevelChunk live && live.getLevel() instanceof ServerLevel level)
-            LodServer.markLightDirty(level, live.getPos(), chunkY);
+            LodServer.markLightDirty(level, live.getPos(), chunkY, layer);
     }
 }

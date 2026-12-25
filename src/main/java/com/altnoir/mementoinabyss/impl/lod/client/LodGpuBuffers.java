@@ -2,17 +2,17 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 
 import static org.lwjgl.opengl.GL43C.*;
 
+import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import java.nio.ByteBuffer;
+import java.util.List;
 import org.jetbrains.annotations.Nullable;
 import org.lwjgl.opengl.GL;
 
 /** Blaze3D does not expose shader storage bindings. Confine raw GL state to the LOD draw. */
 final class LodGpuBuffers implements AutoCloseable {
     private static final int TARGET = GL_SHADER_STORAGE_BUFFER;
-    private static final int BINDINGS = 4;
-    private static final long DIRECTORY_BYTES =
-            (long) LodBrickMap.DIRECTORY_SIDE * LodBrickMap.DIRECTORY_SIDE * 4 * Integer.BYTES;
-    private final LodBuffer[] data;
+    private static final int BINDINGS = 6;
+    private static final long DIRECTORY_BYTES = (long) LodClipmap.slots(256) * 4 * Integer.BYTES;
     private final int[] names = new int[BINDINGS];
     private final long[] capacity = new long[BINDINGS];
     private final int[] previous = new int[BINDINGS];
@@ -47,15 +47,23 @@ final class LodGpuBuffers implements AutoCloseable {
         return null;
     }
 
-    LodGpuBuffers(LodBrickMap map, LodBuffer materials) {
-        data = new LodBuffer[] {map.columns, map.stacks, map.mixed, materials};
+    boolean underPressure(List<LodBrickMap> maps) {
+        long live = 0, mixed = 0;
+        for (var map : maps) {
+            for (var b : map.buffers) live += 4L * b.live() * b.stride;
+            mixed += 4L * map.mixed.live() * map.mixed.stride;
+        }
+        // Leave room for the next upload and allocator growth before a GL limit is hit.
+        return live > (540L << 20) || mixed > limit * 7 / 10;
     }
 
     long bytes() {
-        return capacity[0] + capacity[1] + capacity[2] + capacity[3];
+        long total = 0;
+        for (long bytes : capacity) total += bytes;
+        return total;
     }
 
-    void draw(Runnable draw) {
+    void draw(List<LodBrickMap> maps, Runnable draw) {
         int binding = glGetInteger(GL_SHADER_STORAGE_BUFFER_BINDING);
         for (int i = 0; i < names.length; i++) {
             previous[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
@@ -66,7 +74,7 @@ final class LodGpuBuffers implements AutoCloseable {
         }
         try {
             for (int i = 0; i < names.length; i++) {
-                upload(i);
+                upload(i, maps);
                 glBindBufferBase(TARGET, i, names[i]);
             }
             draw.run();
@@ -80,44 +88,85 @@ final class LodGpuBuffers implements AutoCloseable {
         }
     }
 
-    private void upload(int i) {
-        LodBuffer buffer = data[i];
-        long stride = buffer.stride * 4L;
-        long required = Math.max(1, buffer.size()) * stride;
+    private void upload(int i, List<LodBrickMap> maps) {
+        int offset = 0;
+        boolean resize = false;
+        for (var map : maps) {
+            var data = map.buffers[i];
+            resize |= data.base != offset || data.capacity < data.required();
+            offset += data.capacity;
+        }
+        if (resize || offset * 4L != capacity[i]) repack(i, maps);
+
+        glBindBuffer(TARGET, names[i]);
+        for (var map : maps) {
+            var data = map.buffers[i];
+            for (int slot = data.dirty.nextSetBit(0);
+                    slot >= 0;
+                    slot = data.dirty.nextSetBit(slot + 1)) {
+                var row = data.getIfPresent(slot);
+                glBufferSubData(
+                        TARGET,
+                        (data.base + slot * data.stride) * 4L,
+                        row == null ? new int[data.stride] : row);
+            }
+            data.dirty.clear();
+        }
+    }
+
+    // One range per resident source. Only growth or a change of sources moves these ranges.
+    // Copy the old GPU data so teleporting never requires a full CPU upload.
+    private void repack(int i, List<LodBrickMap> maps) {
+        long required = 0;
+        for (var map : maps) required += map.buffers[i].required() * 4L;
         if (required > limit)
             throw new IllegalStateException("LOD storage exceeds GL block limit: " + required);
-        if (required > capacity[i]) {
-            long bytes = Math.clamp(Math.max(4096L, capacity[i] * 2), required, limit);
-            int next = glGenBuffers();
-            glBindBuffer(TARGET, next);
-            glBufferData(TARGET, bytes, GL_DYNAMIC_DRAW);
-            if (glGetBufferParameteri64(TARGET, GL_BUFFER_SIZE) != bytes) {
-                glDeleteBuffers(next);
-                throw new IllegalStateException("Cannot allocate LOD storage: " + bytes);
-            }
-            if (names[i] != 0) {
-                int reader = glGetInteger(GL_COPY_READ_BUFFER_BINDING);
-                glBindBuffer(GL_COPY_READ_BUFFER, names[i]);
-                glCopyBufferSubData(GL_COPY_READ_BUFFER, TARGET, 0, 0, capacity[i]);
-                glBindBuffer(GL_COPY_READ_BUFFER, reader);
-                glDeleteBuffers(names[i]);
-            } else if (i == 0) {
-                // Only the directory is accessed without a live reference.
-                glClearBufferData(
-                        TARGET, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, (ByteBuffer) null);
-            }
-            capacity[i] = bytes;
-            names[i] = next;
-        } else if (buffer.dirty.isEmpty()) return;
-        else glBindBuffer(TARGET, names[i]);
 
-        for (int slot = buffer.dirty.nextSetBit(0);
-                slot >= 0;
-                slot = buffer.dirty.nextSetBit(slot + 1)) {
-            int[] row = buffer.getIfPresent(slot);
-            glBufferSubData(TARGET, slot * stride, row == null ? new int[buffer.stride] : row);
+        // Split headroom between sources. Round growth to whole eight-word material layers
+        // so every base is an exact index in its shader array.
+        long spare = ((limit - required) / maps.size() / 4) & ~7L;
+        int[] sizes = new int[maps.size()];
+        long bytes = 0;
+        for (int j = 0; j < sizes.length; j++) {
+            var data = maps.get(j).buffers[i];
+            int size = data.capacity;
+            if (size < data.required()) size = Math.max(1024, (size + size / 4) & ~7);
+            sizes[j] = (int) Math.clamp((long) size, data.required(), data.required() + spare);
+            bytes += sizes[j] * 4L;
         }
-        buffer.dirty.clear();
+        int next = glGenBuffers();
+        glBindBuffer(TARGET, next);
+        glBufferData(TARGET, bytes, GL_DYNAMIC_DRAW);
+        if (glGetBufferParameteri64(TARGET, GL_BUFFER_SIZE) != bytes) {
+            glDeleteBuffers(next);
+            throw new IllegalStateException("Cannot allocate LOD storage: " + bytes);
+        }
+        // Spatial directories can be read without an existing reference.
+        if (i == 0 || i == 4)
+            glClearBufferData(TARGET, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, (ByteBuffer) null);
+        int reader = glGetInteger(GL_COPY_READ_BUFFER_BINDING);
+        glBindBuffer(GL_COPY_READ_BUFFER, names[i]);
+        try {
+            int base = 0;
+            for (int j = 0; j < sizes.length; j++) {
+                var data = maps.get(j).buffers[i];
+                if (data.capacity > 0)
+                    glCopyBufferSubData(
+                            GL_COPY_READ_BUFFER,
+                            TARGET,
+                            data.base * 4L,
+                            base * 4L,
+                            Math.min(data.capacity, sizes[j]) * 4L);
+                data.base = base;
+                data.capacity = sizes[j];
+                base += sizes[j];
+            }
+        } finally {
+            glBindBuffer(GL_COPY_READ_BUFFER, reader);
+        }
+        if (names[i] != 0) glDeleteBuffers(names[i]);
+        capacity[i] = bytes;
+        names[i] = next;
     }
 
     @Override

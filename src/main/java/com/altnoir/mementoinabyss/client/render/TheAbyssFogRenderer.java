@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.client.render;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.impl.lod.client.LodRenderer;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaDimensions;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaEnvironmentAttributes;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.lighting.BiomeFloatSampler;
@@ -27,13 +28,26 @@ public final class TheAbyssFogRenderer {
         if (event.getType() != FogType.ATMOSPHERIC
                 || !(event.getEnvironment() instanceof AtmosphericFogEnvironment)) return;
 
-        applyFog(
-                event.getFogData(),
+        var client = Minecraft.getInstance();
+        if (client.gui.getBossOverlay().shouldCreateWorldFog()) return;
+        var fog = event.getFogData();
+        float strength =
                 strength(
-                        Minecraft.getInstance().level,
+                        client.level,
                         event.getCamera(),
                         event.getType(),
-                        (float) event.getPartialTick()));
+                        (float) event.getPartialTick());
+        boolean lod = LodRenderer.isActive();
+        if (lod) {
+            // Start custom Abyss fog from clear air, without the vanilla atmospheric haze.
+            fog.environmentalStart = strength > 0 ? 0 : Float.MAX_VALUE;
+            fog.environmentalEnd = Float.MAX_VALUE;
+        }
+        applyFog(fog, strength);
+        if (lod) {
+            // Keep the native distance available to applyFog. HDDA fades at the outer LOD edge.
+            fog.renderDistanceStart = fog.renderDistanceEnd = Float.MAX_VALUE;
+        }
     }
 
     public static float strength(

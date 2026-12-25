@@ -179,26 +179,17 @@ public final class Layer2Layout implements DensityFunction {
             if (columns.cells.size() >= 32) columns.cells.removeFirst();
             columns.cells.putAndMoveToLast(cellKey, sites);
         }
-        double first = Double.POSITIVE_INFINITY;
+        double[] distances = columns.distance;
+        distances(sites.x, sites.z, x, z, distances);
+        // Preserve the first site on ties. Keep this reduction out of the distance loop.
         int nearest = 0;
-        for (int i = 0; i < 25; i++) {
-            double dx = x - sites.x[i], dz = z - sites.z[i];
-            double d = dx * dx + dz * dz;
-            columns.distance[i] = d;
-            if (d < first) {
-                first = d;
-                nearest = i;
-            }
-        }
+        for (int i = 1; i < distances.length; i++)
+            if (distances[i] < distances[nearest]) nearest = i;
+        double first = distances[nearest];
+        distances[nearest] = Double.POSITIVE_INFINITY;
+        bisectors(distances, sites.denominators[nearest], first);
         double edge = cellSize;
-        // Distance to every competing bisector avoids a jump when the second-nearest site changes.
-        for (int i = 0; i < 25; i++) {
-            if (i == nearest) continue;
-            edge =
-                    Math.min(
-                            edge,
-                            (columns.distance[i] - first) / sites.denominators[nearest * 25 + i]);
-        }
+        for (double distance : distances) edge = Math.min(edge, distance);
         double dx = x - sites.x[nearest], dz = z - sites.z[nearest];
         int sector = Math.abs(dx) > Math.abs(dz) ? (dx > 0 ? 1 : 3) : (dz > 0 ? 2 : 0);
         double primaryDistance =
@@ -307,6 +298,17 @@ public final class Layer2Layout implements DensityFunction {
                         && warpZ.equals(l.warpZ);
     }
 
+    private static void distances(double[] xs, double[] zs, double x, double z, double[] out) {
+        for (int i = 0; i < out.length; i++) {
+            double dx = x - xs[i], dz = z - zs[i];
+            out[i] = dx * dx + dz * dz;
+        }
+    }
+
+    private static void bisectors(double[] values, double[] divisors, double first) {
+        for (int i = 0; i < values.length; i++) values[i] = (values[i] - first) / divisors[i];
+    }
+
     private static final class Columns {
         final Long2ObjectLinkedOpenHashMap<Region> values = new Long2ObjectLinkedOpenHashMap<>();
         final Long2ObjectLinkedOpenHashMap<Cell> cells = new Long2ObjectLinkedOpenHashMap<>();
@@ -316,7 +318,7 @@ public final class Layer2Layout implements DensityFunction {
     private static final class Cell {
         final long[] ids = new long[25];
         final double[] x = new double[25], z = new double[25];
-        final double[] denominators = new double[625];
+        final double[][] denominators = new double[25][25];
         final double[] centerClearance = new double[25];
 
         Cell(int cellX, int cellZ, long seed, long salt, int cellSize, double cellJitter) {
@@ -342,14 +344,16 @@ public final class Layer2Layout implements DensityFunction {
             // Keep the original division: reciprocal multiplication can shift density zero
             // crossings.
             Arrays.fill(centerClearance, Double.POSITIVE_INFINITY);
-            for (i = 0; i < 25; i++)
+            for (i = 0; i < 25; i++) {
+                denominators[i][i] = 1; // The nearest site's distance stays infinite.
                 for (int j = i + 1; j < 25; j++) {
                     double distance = 2 * Math.hypot(x[i] - x[j], z[i] - z[j]);
-                    denominators[i * 25 + j] = distance;
-                    denominators[j * 25 + i] = distance;
+                    denominators[i][j] = distance;
+                    denominators[j][i] = distance;
                     centerClearance[i] = Math.min(centerClearance[i], distance * .25);
                     centerClearance[j] = Math.min(centerClearance[j], distance * .25);
                 }
+            }
         }
     }
 

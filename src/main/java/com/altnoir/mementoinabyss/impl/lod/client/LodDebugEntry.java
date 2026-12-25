@@ -34,8 +34,7 @@ public final class LodDebugEntry implements DebugScreenEntry {
             @Nullable LevelChunk clientChunk,
             @Nullable LevelChunk serverChunk) {
         if (level == null) return;
-        var link = LodLink.forTarget(level).orElse(null);
-        if (link == null) return;
+        var link = LodLink.local(level);
         if (LodRaycaster.unavailableReason != null) {
             displayer.addLine("MIA LOD disabled (" + LodRaycaster.unavailableReason + ")");
             return;
@@ -54,9 +53,11 @@ public final class LodDebugEntry implements DebugScreenEntry {
         displayer.addLine(
                 String.format(
                         Locale.ROOT,
-                        "HDDA: %d columns, %d stacks, %d mixed bricks, %.1f MiB SSBO",
-                        client.columns(),
-                        client.stacks(),
+                        "HDDA: %d sections, %d coarse, %d tint grids, %d mixed bricks, %.1f MiB"
+                                + " SSBO",
+                        client.sections(),
+                        client.coarse(),
+                        client.tintGrids(),
                         client.mixed(),
                         client.storageBytes() / 1048576.0));
         displayer.addLine(
@@ -67,7 +68,7 @@ public final class LodDebugEntry implements DebugScreenEntry {
                         client.pendingPayloadBytes() / 1024,
                         client.pendingArrayBytes() / 1024,
                         client.pendingMaterials()));
-        var view = LodRenderer.cameraView();
+        var view = LodRenderer.getCameraView();
         if (view != null)
             displayer.addLine(
                     String.format(
@@ -102,14 +103,28 @@ public final class LodDebugEntry implements DebugScreenEntry {
         displayer.addLine(
                 String.format(
                         Locale.ROOT,
-                        "Stream: queued %d, active %d, generating %d, retry %d, errors %d (%.1fs"
-                                + " ago)",
+                        "Local stream: queued %d, active %d, retry %d, errors %d (%.1fs ago)",
                         state.queued(),
                         state.active(),
-                        state.generating(),
                         state.retrying(),
                         state.failures(),
                         ageSeconds));
+        var gen = state.generation();
+        displayer.addLine(
+                String.format(
+                        Locale.ROOT,
+                        "Server LOD: generating %d columns (%d local), %d tiles, %.1f chunks/s",
+                        gen.columns(),
+                        state.generating(),
+                        gen.tiles(),
+                        gen.columnsPerSecond()));
+        displayer.addLine(
+                String.format(
+                        Locale.ROOT,
+                        "MIA workers: %d/%d busy, %s",
+                        gen.activeWorkers(),
+                        gen.workers(),
+                        gen.budget() == 0 ? "no new background jobs" : "LOD window " + gen.budget()));
     }
 
     @Override

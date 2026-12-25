@@ -69,7 +69,7 @@ neoForge {
 			client()
 			systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
 			jvmArguments.add(
-					"-javaagent:${file('libs/mesa-loader-windows-26.0.4-x64.jar').absolutePath}=zink"
+					"-javaagent:${file('libs/mesa-loader-windows-26.2.6-x64.jar').absolutePath}=zink"
 			)
 		}
 
