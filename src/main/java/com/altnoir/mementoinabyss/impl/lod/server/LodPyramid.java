@@ -193,14 +193,13 @@ final class LodPyramid {
             }
             clean.add(key);
             if (old != null && old.contentHash() == page.contentHash()) continue;
-            if (old != null
-                    && old.minimum() == LodQuality.AUTHORITATIVE
-                    && page.minimum() != LodQuality.AUTHORITATIVE) {
+            if (old != null && old.minimum().compareTo(page.minimum()) > 0) {
                 changed.add(old);
                 continue;
             }
             db.put(page);
-            fold(parents, page);
+            // Predictions are sampled directly at each scale. Fold only real changes.
+            if (page.minimum() != LodQuality.PREDICTED) fold(parents, page);
         }
         db.dirty(clean.toLongArray(), false);
         while (!parents.isEmpty()) {

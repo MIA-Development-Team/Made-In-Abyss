@@ -20,7 +20,7 @@ import org.sqlite.JDBC;
 
 /** One connection per dimension. Run all statements on io, including transaction boundaries. */
 public final class LodDatabase implements AutoCloseable {
-    private static final int FORMAT_VERSION = 8;
+    private static final int FORMAT_VERSION = 9;
     private final Deflater deflater = new Deflater(Deflater.BEST_SPEED);
     private final Inflater inflater = new Inflater();
     private final byte[] scratch = new byte[32 * 1024];

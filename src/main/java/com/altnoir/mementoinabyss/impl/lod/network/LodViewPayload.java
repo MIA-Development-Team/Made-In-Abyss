@@ -2,10 +2,7 @@ package com.altnoir.mementoinabyss.impl.lod.network;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
-import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.server.LodServer;
-import java.util.ArrayList;
-import java.util.Objects;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -13,8 +10,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
-/** Camera interest, not arbitrary chunk requests. Server bounds position, cadence, radius and work credits. */
-public record LodViewPayload(String linkId, long sequence, int radius, LodView view)
+/** The server supplies the position. The client only selects range and projected scale. */
+public record LodViewPayload(String linkId, long sequence, int radius, int base)
         implements CustomPacketPayload {
     public static final Type<LodViewPayload> TYPE =
             new Type<>(
@@ -23,13 +20,15 @@ public record LodViewPayload(String linkId, long sequence, int radius, LodView v
             StreamCodec.ofMember(LodViewPayload::encode, LodViewPayload::decode);
 
     public LodViewPayload {
-        Objects.requireNonNull(view, "view");
         if (linkId.isBlank()
                 || linkId.length() > 256
                 || sequence <= 0
                 || radius < 16
                 || radius > LodClipmap.MAX_RADIUS
-                || radius % 16 != 0) {
+                || radius % 16 != 0
+                || base < LodClipmap.MIN_BASE
+                || base > LodClipmap.BASE
+                || base % 32 != 0) {
             throw new IllegalArgumentException("Invalid LOD view update");
         }
     }
@@ -38,35 +37,12 @@ public record LodViewPayload(String linkId, long sequence, int radius, LodView v
         buffer.writeUtf(linkId, 256);
         buffer.writeLong(sequence);
         buffer.writeVarInt(radius);
-        buffer.writeDouble(view.x());
-        buffer.writeDouble(view.y());
-        buffer.writeDouble(view.z());
-        buffer.writeDouble(view.pixelScale());
-        for (var plane : view.planes()) {
-            buffer.writeFloat(plane.x());
-            buffer.writeFloat(plane.y());
-            buffer.writeFloat(plane.z());
-            buffer.writeFloat(plane.w());
-        }
+        buffer.writeVarInt(base);
     }
 
     private static LodViewPayload decode(RegistryFriendlyByteBuf buffer) {
-        String link = buffer.readUtf(256);
-        long sequence = buffer.readLong();
-        int radius = buffer.readVarInt();
-        double x = buffer.readDouble(),
-                y = buffer.readDouble(),
-                z = buffer.readDouble(),
-                scale = buffer.readDouble();
-        var planes = new ArrayList<LodView.Plane>(4);
-        for (int i = 0; i < 4; i++)
-            planes.add(
-                    new LodView.Plane(
-                            buffer.readFloat(),
-                            buffer.readFloat(),
-                            buffer.readFloat(),
-                            buffer.readFloat()));
-        return new LodViewPayload(link, sequence, radius, new LodView(x, y, z, scale, planes));
+        return new LodViewPayload(
+                buffer.readUtf(256), buffer.readLong(), buffer.readVarInt(), buffer.readVarInt());
     }
 
     public static void handle(LodViewPayload payload, IPayloadContext context) {

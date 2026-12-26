@@ -21,6 +21,7 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.CardinalLighting;
@@ -45,7 +46,9 @@ final class LodMaterials {
         Direction.SOUTH
     };
     private static final int LAYER_WORDS = 8;
-    private static final int FLUID_WORD = 2 * LAYER_WORDS - 1; // Unused first overlay's light field
+    private static final int CUTOUT = 1 << 28;
+    private static final int GEOMETRY_WORD =
+            2 * LAYER_WORDS - 1; // Unused first overlay's light field
     final LodBuffer table = new LodBuffer(6 * 2 * LAYER_WORDS);
 
     private final Map<Integer, Integer> byState = new HashMap<>();
@@ -68,7 +71,7 @@ final class LodMaterials {
         int slot = table.allocate();
         if (kind != 0) {
             // Install geometry immediately, even if sprite resolution is deferred to a later frame.
-            table.get(slot)[FLUID_WORD] =
+            table.get(slot)[GEOMETRY_WORD] =
                     LodFluid.interval(state, LodFluid.block(state).getFluidState(), bedMaterial);
         }
         byState.put(state, slot);
@@ -83,9 +86,9 @@ final class LodMaterials {
     void reload() {
         for (int i = 1; i <= resolved; i++) {
             var data = table.get(i);
-            int interval = data[FLUID_WORD];
+            int interval = LodFluid.kind(states.get(i - 1)) != 0 ? data[GEOMETRY_WORD] : 0;
             Arrays.fill(data, 0);
-            if (LodFluid.kind(interval) != 0) data[FLUID_WORD] = interval;
+            if (LodFluid.kind(interval) != 0) data[GEOMETRY_WORD] = interval;
             table.dirty.set(i);
         }
         sprites.clear();
@@ -174,11 +177,12 @@ final class LodMaterials {
                         offset,
                         modelSet.getParticleMaterial(state, view, BlockPos.ZERO).sprite(),
                         null,
-                        -1,
+                        0xffffff,
                         lighting.byFace(direction),
                         properties,
                         emission == 0);
         }
+        if (state.is(BlockTags.LEAVES)) data[GEOMETRY_WORD] |= CUTOUT;
         table.dirty.set(slot);
     }
 

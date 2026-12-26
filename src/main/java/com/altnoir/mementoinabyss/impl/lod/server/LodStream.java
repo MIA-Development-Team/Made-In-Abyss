@@ -3,8 +3,6 @@ package com.altnoir.mementoinabyss.impl.lod.server;
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
-import com.altnoir.mementoinabyss.impl.lod.LodQuality;
-import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.network.*;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
@@ -36,9 +34,7 @@ final class LodStream {
     private final Long2ObjectOpenHashMap<Task> tasks = new Long2ObjectOpenHashMap<>();
     private final WorkQueue probes = new WorkQueue(),
             reads = new WorkQueue(),
-            generation = new WorkQueue(),
-            coarse = new WorkQueue(),
-            improvements = new WorkQueue();
+            coarse = new WorkQueue();
     private final Set<Task> captured = new HashSet<>();
     private final LodPlanner planner = new LodPlanner();
     private final LinkedHashMap<Long, Batch> checks = new LinkedHashMap<>(),
@@ -47,13 +43,10 @@ final class LodStream {
     private final PriorityQueue<Task> retries =
             new PriorityQueue<>(Comparator.comparingLong(t -> t.retryAt));
     private long sequence, lastView = Long.MIN_VALUE / 2, nextId, plannedAt = Long.MIN_VALUE / 2;
-    private LodView view;
-    private @Nullable LodView planned;
-    private int radius, requestedRadius, announcedRadius;
+    private @Nullable Vec3 planned;
+    private int radius, requestedRadius, announcedRadius, base, plannedBase;
     private final int[] missing = new int[LodClipmap.LEVELS];
-    int stage = LodClipmap.LEVELS - 1;
-    private int plannedStage = -1;
-    private double focus = Double.POSITIVE_INFINITY;
+    int stage;
     private int cursor, removed, plannedRadius;
     private LongArrayList received = new LongArrayList();
     private LodPlanner.Plan plan = new LodPlanner.Plan(new LongArrayList(), new LongArrayList());
@@ -66,9 +59,7 @@ final class LodStream {
         final int level;
         int priority, failures;
         boolean resident, checked, covered, parked;
-        boolean preview;
         long ticket, hash, retryAt;
-        boolean generate;
         @Nullable NavigableSet<Task> queue;
         @Nullable CompletableFuture<@Nullable Section> work;
 
@@ -84,7 +75,7 @@ final class LodStream {
 
         @Override
         public int compareTo(Task other) {
-            int order = Integer.compare(other.level, level);
+            int order = Integer.compare(level, other.level);
             if (order == 0) order = Integer.compare(priority, other.priority);
             return order != 0 ? order : Long.compare(key, other.key);
         }
@@ -104,17 +95,16 @@ final class LodStream {
         batchLimit = local ? Integer.MAX_VALUE : 16;
     }
 
-    void view(LodViewPayload update, long now, Vec3 anchor) {
-        if (update.sequence() <= sequence || !update.view().near(anchor.x, anchor.y, anchor.z, 64))
-            return;
-        view = update.view();
+    void view(LodViewPayload update, long now) {
+        if (update.sequence() <= sequence) return;
+        base = update.base();
         sequence = update.sequence();
         lastView = now;
         requestedRadius = update.radius();
     }
 
-    boolean hasView(long now, Vec3 anchor) {
-        return view != null && now - lastView <= 40 && view.near(anchor.x, anchor.y, anchor.z, 64);
+    boolean hasView(long now) {
+        return now - lastView <= 40;
     }
 
     private final class WorkQueue {
@@ -125,8 +115,7 @@ final class LodStream {
             tasks.add(task);
         }
 
-        // Yield unstarted work to the new spiral. Keep the cache handshake
-        // and disk-miss state so looking around never repeats either operation.
+        // Reorder unstarted work after movement without repeating the cache handshake.
         void rewind() {
             for (var it = tasks.iterator(); it.hasNext(); ) {
                 var task = it.next();
@@ -143,7 +132,7 @@ final class LodStream {
         }
 
         boolean available() {
-            return !tasks.isEmpty() && tasks.first().level >= stage;
+            return !tasks.isEmpty() && tasks.first().level <= stage;
         }
 
         Task remove() {
@@ -168,8 +157,9 @@ final class LodStream {
         missing[task.level]--;
     }
 
-    int plan(long now, int maxRadius, Collection<LodStream> sources) {
+    int plan(long now, int maxRadius) {
         radius = Math.min(maxRadius, requestedRadius);
+        var center = player.position();
         if (planning != null && planning.isDone()) {
             plan = planning.join();
             planning = null;
@@ -177,48 +167,28 @@ final class LodStream {
             probes.rewind();
             coarse.rewind();
             reads.rewind();
-            generation.rewind();
-            // Always admit one window before replanning during a continuous turn.
-        } else if (planning == null && removed == plan.removed().size()) {
-            boolean moved =
-                    planned == null
-                            || plannedRadius != radius
-                            || planned.base() != view.base()
-                            || !planned.near(view.x(), view.y(), view.z(), 16);
-            // Same ~3 degree threshold as the client frustum updates.
-            boolean turned =
-                    planned != null
-                            && planned != view
-                            && planned.centerRay().dot(view.centerRay()) < .99875;
-            // Recheck depth after the parents arrive, even if the camera stayed still.
-            if (stage != plannedStage || (now - plannedAt >= 2 && (moved || turned))) {
-                double hit = Double.POSITIVE_INFINITY;
-                for (var source : sources)
-                    hit = source.backend.focus(view, source.link, radius, hit);
-                plannedStage = stage;
-                if (moved || turned || Math.abs(hit - focus) >= LodClipmap.span(stage) * .5)
-                    requestPlan(
-                            now,
-                            hit,
-                            !moved
-                                    && planned != null
-                                    && planned.near(view.x(), view.y(), view.z(), 0));
-            }
+        } else if (planning == null
+                && removed == plan.removed().size()
+                && now - plannedAt >= 2
+                && (planned == null
+                        || plannedRadius != radius
+                        || plannedBase != base
+                        || planned.distanceToSqr(center) >= 16 * 16)) {
+            requestPlan(now, center, radius, base);
         }
-        if (planning == null) install();
-        // An unfinished plan must not let another dimension skip a level.
+        if (planning != null) return 0;
+        install();
+        // One shared barrier per viewer. A dimension with no work at this scale
+        // waits for the others without holding them back.
         int pending =
                 cursor < plan.ordered().size()
                         ? LodClipmap.level(plan.ordered().getLong(cursor))
-                        : 0;
-        if (planning != null && tasks.isEmpty())
-            pending = LodClipmap.levels(radius, view.base()) - 1;
-        for (int level = missing.length - 1; level > pending; level--)
-            if (missing[level] != 0) return level;
+                        : LodClipmap.LEVELS;
+        for (int level = 0; level < pending; level++) if (missing[level] != 0) return level;
         return pending;
     }
 
-    private void requestPlan(long now, double hit, boolean reorderOnly) {
+    private void requestPlan(long now, Vec3 center, int distance, int scale) {
         for (var it = captured.iterator(); it.hasNext(); ) {
             Task task = it.next();
             if (!captured(task.key)) {
@@ -227,21 +197,17 @@ final class LodStream {
             }
         }
         plannedAt = now;
-        plannedRadius = radius;
-        var camera = view;
-        planned = camera;
-        focus = hit;
-        int distance = radius;
+        plannedRadius = distance;
+        plannedBase = scale;
+        planned = center;
         var completed = received;
         received = new LongArrayList();
         planning =
                 CompletableFuture.supplyAsync(
-                        () -> planner.plan(camera, distance, link, completed, hit, reorderOnly),
-                        CPU);
+                        () -> planner.plan(center, distance, scale, link, completed), CPU);
     }
 
-    // Admit a bounded window in spiral order. A new plan can replace the unissued
-    // tail immediately, even if native terrain takes minutes to finish.
+    // Admit a bounded window so movement can replace the unissued tail immediately.
     private void install() {
         long deadline = System.nanoTime() + 1_500_000L;
         while (removed < plan.removed().size()) {
@@ -258,7 +224,7 @@ final class LodStream {
         while (cursor < plan.ordered().size()) {
             long key = plan.ordered().getLong(cursor);
             int level = LodClipmap.level(key);
-            if (level < stage) return;
+            if (level > stage) return;
             Task task = tasks.get(key);
             if (task == null || task.parked) {
                 if (missing[level] >= MAX_PENDING) return;
@@ -293,7 +259,6 @@ final class LodStream {
     private void enqueue(Task task) {
         if (task.resident) {
             cover(task);
-            if (task.queue == null && task.preview) improvements.add(task);
             return;
         }
         if (task.parked
@@ -302,12 +267,7 @@ final class LodStream {
                 || task.work != null
                 || task.retryAt != 0
                 || captured.contains(task)) return;
-        (!task.checked
-                        ? probes
-                        : LodClipmap.level(task.key) > 0
-                                ? coarse
-                                : task.generate ? generation : reads)
-                .add(task);
+        (!task.checked ? probes : task.level > 0 ? coarse : reads).add(task);
     }
 
     void refresh(long key) {
@@ -343,7 +303,6 @@ final class LodStream {
                 task.retryAt = 0;
             }
             dequeue(task);
-            task.generate = false;
             task.resident = false;
             // A probe can still report the installed hash. An old data ACK cannot validate a new
             // edit.
@@ -367,7 +326,7 @@ final class LodStream {
             receipt(sent.firstEntry().getKey(), false, now);
         probe(now);
         send(now);
-        schedule(reads, Integer.MAX_VALUE);
+        scheduleReads();
         var deferred = new ArrayList<Task>();
         int limit = LodBackend.PAGE_WINDOW;
         for (int i = 0; i < limit && coarse.available() && active.size() < MAX_WORK + limit; i++) {
@@ -425,36 +384,24 @@ final class LodStream {
             task.checked = true;
             var cached = backend.match(task.key, task.hash);
             task.resident = cached != null;
-            if (cached != null) {
-                task.preview = cached.minimum() == LodQuality.PREVIEW;
-                backend.refine(cached, tasks::containsKey);
-            }
+            if (cached != null) backend.refine(cached, tasks::containsKey);
             enqueue(task);
         }
     }
 
-    private void schedule(WorkQueue queue, int slots) {
+    private void scheduleReads() {
         // A full source window can still serve cached sections and join an existing read.
         var deferred = new ArrayList<Task>();
         var joined = new LongOpenHashSet();
-        boolean generate = queue == generation;
-        int limit = generate ? backend.generating() + slots : Integer.MAX_VALUE;
-        while (queue.available() && active.size() < MAX_WORK && deferred.size() < 256) {
-            var task = queue.remove();
+        while (reads.available() && active.size() < MAX_WORK && deferred.size() < 256) {
+            var task = reads.remove();
             if (captured(task.key)) {
                 cover(task);
                 captured.add(task);
                 continue;
             }
             int x = SectionPos.x(task.key), z = SectionPos.z(task.key);
-            if (generate
-                    && link.local()
-                    && player.getChunkTrackingView().isInViewDistance(x, z)
-                    && player.level().getChunkSource().getChunkNow(x, z) == null) {
-                deferred.add(task);
-                continue;
-            }
-            if (!start(task, !generate || backend.generating() < limit)) {
+            if (!start(task, true)) {
                 deferred.add(task);
                 continue;
             }
@@ -463,23 +410,17 @@ final class LodStream {
             int high = low + link.sourceHeight().height() / 16;
             for (int y = low; y < high && active.size() < MAX_WORK / 2; y++) {
                 Task other = tasks.get(SectionPos.asLong(x, y, z));
-                if (other != null
-                        && other.queue != null
-                        && other.checked
-                        && !other.resident
-                        && other.generate == generate) start(other, false);
+                if (other != null && other.queue != null && other.checked && !other.resident)
+                    start(other, false);
             }
         }
-        for (var task : deferred) queue.add(task);
+        for (var task : deferred) reads.add(task);
     }
 
     private boolean start(Task task, boolean allowStart) {
-        var work =
-                backend.request(
-                        task.key, task.generate || task.resident, allowStart, task.generate);
+        var work = backend.request(task.key, LodBackend.Mode.STREAM, allowStart);
         if (work == null) return false;
         task.resident = false;
-        task.generate = false;
         dequeue(task);
         task.work = work;
         active.add(task);
@@ -507,11 +448,9 @@ final class LodStream {
             if (section == null) {
                 it.remove();
                 task.work = null;
-                task.generate = true;
                 enqueue(task);
                 continue;
             }
-            task.preview = section.minimum() == LodQuality.PREVIEW;
             if (task.hash == section.contentHash()) {
                 if (!task.covered) backend.refine(section, tasks::containsKey);
                 backend.remember(section);
@@ -576,26 +515,6 @@ final class LodStream {
         }
     }
 
-    boolean canImprove() {
-        return (generation.available() || canRefine()) && !backend.pyramid.busy();
-    }
-
-    private boolean canRefine() {
-        // Don't compete with the first pass at this scale.
-        return !improvements.tasks.isEmpty() && improvements.tasks.first().level > stage;
-    }
-
-    void improve(int slots) {
-        schedule(generation, slots);
-        for (int i = 0; i < slots * 8 && canRefine() && active.size() < MAX_WORK; i++) {
-            var task = improvements.remove();
-            if (!start(task, true)) {
-                improvements.add(task);
-                break;
-            }
-        }
-    }
-
     void debug(LodDebugPayload.Generation generationStats) {
         outbound.accept(
                 new LodDebugPayload(
@@ -610,8 +529,6 @@ final class LodStream {
                         probes.size()
                                 + coarse.size()
                                 + reads.size()
-                                + generation.size()
-                                + improvements.size()
                                 + plan.ordered().size()
                                 - cursor
                                 + checks.values().stream().mapToInt(b -> b.tasks.size()).sum(),

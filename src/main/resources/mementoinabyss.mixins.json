@@ -4,6 +4,7 @@
   "compatibilityLevel": "JAVA_25",
   "mixins": [
     "accessor.PalettedContainerDataAccessor",
+    "accessor.SurfaceRulesAccessor$ContextInvoker",
     "lod.LevelChunkMixin",
     "lod.ChunkHolderMixin",
     "lod.StructureTemplateMixin",

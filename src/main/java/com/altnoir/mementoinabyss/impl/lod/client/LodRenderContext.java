@@ -62,9 +62,8 @@ final class LodRenderContext {
     private long lastReceiveNanos;
     private long clientTick;
 
-    private @Nullable LodView reportedView;
     private long viewSequence, lastViewTick = Long.MIN_VALUE / 2;
-    private int reportedViewRadius;
+    private int reportedViewRadius, reportedBase;
 
     DebugStats debugStats(long storageBytes, long submitNanos) {
         return new DebugStats(
@@ -90,7 +89,7 @@ final class LodRenderContext {
         if (link != null && !link.sourceHeight().equals(next.sourceHeight())) disconnect();
         INGRESS.clear();
         resetStream();
-        reportedView = null;
+        reportedBase = 0;
         reportedViewRadius = 0;
         lastViewTick = Long.MIN_VALUE / 2;
         if (bricks != null && !next.local()) bricks.clearCoverage();
@@ -171,12 +170,11 @@ final class LodRenderContext {
                 cache = new LodCache(link, world, client);
                 capture.invalidateAll();
             }
-            if (reportedView != null)
+            if (reportedBase != 0)
                 capture.tick(
                         client.level,
-                        client.player.chunkPosition(),
-                        reportedView,
-                        Math.min(reportedViewRadius, reportedView.base()));
+                        client.player,
+                        LodClipmap.reach(reportedViewRadius, reportedBase, 0));
         }
         if (System.nanoTime() - lastReceiveNanos >= 50_000_000L) drainPayloads(link);
         if (bricks != null && clientTick % 20 == 0)
@@ -256,20 +254,14 @@ final class LodRenderContext {
                         level,
                         link.sourceType(),
                         new Vec3(camera.x, link.sourceY(camera.y), camera.z));
-        return new Layer(
-                bricks,
-                minY,
-                height.height(),
-                radius,
-                cameraView.base(),
-                link.detailRadius(camera.x, camera.z),
-                lightmap);
+        return new Layer(bricks, minY, height.height(), radius, cameraView.base(), lightmap);
     }
 
     // Use the source dimension's own clock tracks and lighting attributes, including when
     // looking back up at the overworld from a fixed-time dimension.
     private GpuTextureView lightmap(ClientLevel level, DimensionType source, Vec3 pos) {
         var mc = Minecraft.getInstance();
+        if (link.local()) return mc.gameRenderer.levelLightmap();
         var current = mc.gameRenderer.getGameRenderState().lightmapRenderState;
         if (sourceLightmap == null || environment == null) {
             var builder =
@@ -320,8 +312,7 @@ final class LodRenderContext {
         int minY = link.sourceHeight().minY();
         double cy = link.sourceY(camera.y) - minY;
         int radius = Math.min(serverViewRadius, LodRenderer.requestedRadius());
-        int base = reportedView == null ? LodClipmap.BASE : reportedView.base();
-        int detail = link.detailRadius(camera.x, camera.z);
+        int base = reportedBase == 0 ? LodClipmap.BASE : reportedBase;
         bricks.retain(
                 key -> {
                     int level = LodClipmap.level(key);
@@ -331,12 +322,6 @@ final class LodRenderContext {
                     double dx = (SectionPos.x(key) + .5) * span - camera.x;
                     double dy = (LodClipmap.y(key, minY >> 4) + .5) * span - cy;
                     double dz = (SectionPos.z(key) + .5) * span - camera.z;
-                    if (LodClipmap.inDetail(
-                            detail,
-                            span,
-                            (SectionPos.x(key) + .5) * span,
-                            (SectionPos.z(key) + .5) * span))
-                        reach = radius + Math.max(96, span * 3);
                     return dx * dx + dy * dy + dz * dz <= reach * reach;
                 });
         published.keySet().removeIf((long key) -> !bricks.hasSection(key));
@@ -346,13 +331,13 @@ final class LodRenderContext {
         if (clientTick - lastViewTick < 2) return;
         int radius = LodRenderer.requestedRadius();
         if (radius != reportedViewRadius
-                || cameraView.materiallyDifferent(reportedView)
+                || cameraView.base() != reportedBase
                 || clientTick - lastViewTick >= 20) {
             LodRenderer.reportEnabled(true);
             ClientPacketDistributor.sendToServer(
-                    new LodViewPayload(linkId, ++viewSequence, radius, cameraView));
+                    new LodViewPayload(linkId, ++viewSequence, radius, cameraView.base()));
             reportedViewRadius = radius;
-            reportedView = cameraView;
+            reportedBase = cameraView.base();
             lastViewTick = clientTick;
         }
     }

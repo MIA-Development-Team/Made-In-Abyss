@@ -2,6 +2,7 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
+import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.Std140Builder;
 import com.mojang.blaze3d.pipeline.BlendFunction;
@@ -11,7 +12,9 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.shaders.UniformType;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.textures.AddressMode;
 import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -20,6 +23,7 @@ import java.util.List;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.TextureFilteringMethod;
 import net.minecraft.data.AtlasIds;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
@@ -31,16 +35,10 @@ import org.lwjgl.system.MemoryStack;
 public final class LodRaycaster implements AutoCloseable {
     // Local, below, above. See lod_view.glsl for the matching std140 layout.
     static final int MAX_LAYERS = 3;
-    private static final int VIEW_BYTES = 96 + MAX_LAYERS * 64;
+    private static final int VIEW_BYTES = 96 + MAX_LAYERS * 48;
 
     record Layer(
-            LodBrickMap map,
-            int minY,
-            int height,
-            int radius,
-            int base,
-            int detail,
-            GpuTextureView lightmap) {}
+            LodBrickMap map, int minY, int height, int radius, int base, GpuTextureView lightmap) {}
 
     private static final RenderPipeline PIPELINE =
             RenderPipeline.builder()
@@ -52,6 +50,7 @@ public final class LodRaycaster implements AutoCloseable {
                     .withSampler("Light1")
                     .withSampler("Light2")
                     .withSampler("SceneDepth")
+                    .withUniform("Globals", UniformType.UNIFORM_BUFFER)
                     .withUniform("Projection", UniformType.UNIFORM_BUFFER)
                     .withUniform("Fog", UniformType.UNIFORM_BUFFER)
                     .withUniform("LodView", UniformType.UNIFORM_BUFFER)
@@ -83,6 +82,7 @@ public final class LodRaycaster implements AutoCloseable {
                             () -> "LOD ray parameters",
                             GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST,
                             VIEW_BYTES);
+    private @Nullable GpuSampler anisotropic;
     private GpuTexture depth;
     private GpuTextureView depthView;
 
@@ -138,7 +138,7 @@ public final class LodRaycaster implements AutoCloseable {
                             .putMat4f(rotation)
                             .putIVec4(x, z, LodClipmap.SIDE, layers.size())
                             .putVec4(
-                                    layers.getFirst().base,
+                                    (float) LodView.TARGET_CELL_PIXELS,
                                     device.isZZeroToOne() ? 1 : 0,
                                     Minecraft.getInstance().options.ambientOcclusion().get()
                                             ? 1
@@ -160,12 +160,35 @@ public final class LodRaycaster implements AutoCloseable {
                                 map.directory.base / 4,
                                 map.stacks.base,
                                 map.mixed.base,
-                                map.materials.base / 8)
-                        .putVec4(layer.detail, 0, 0, 0);
+                                map.materials.base / 8);
             }
             device.createCommandEncoder()
                     .writeToBuffer(view.slice(), bytes.position(VIEW_BYTES).flip());
         }
+    }
+
+    // The default atlas sampler clamps MAX_LOD to zero, even for explicit mip requests.
+    private GpuSampler terrainSampler() {
+        var options = Minecraft.getInstance().options;
+        int taps =
+                options.textureFiltering().get() == TextureFilteringMethod.ANISOTROPIC
+                        ? options.maxAnisotropyValue()
+                        : 1;
+        if (taps <= 1)
+            return RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR, true);
+        if (anisotropic == null || anisotropic.getMaxAnisotropy() != taps) {
+            if (anisotropic != null) anisotropic.close();
+            anisotropic =
+                    RenderSystem.getDevice()
+                            .createSampler(
+                                    AddressMode.CLAMP_TO_EDGE,
+                                    AddressMode.CLAMP_TO_EDGE,
+                                    FilterMode.LINEAR,
+                                    FilterMode.LINEAR,
+                                    taps,
+                                    OptionalDouble.empty());
+        }
+        return anisotropic;
     }
 
     private void draw(RenderTarget target, List<Layer> layers) {
@@ -173,6 +196,7 @@ public final class LodRaycaster implements AutoCloseable {
         var depthAttachment = target.getDepthTextureView();
         if (color == null || depthAttachment == null) return;
         var atlas = Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS);
+        var sampler = terrainSampler();
         try (var pass =
                 RenderSystem.getDevice()
                         .createCommandEncoder()
@@ -185,7 +209,7 @@ public final class LodRaycaster implements AutoCloseable {
             pass.setPipeline(PIPELINE);
             RenderSystem.bindDefaultUniforms(pass);
             pass.setUniform("LodView", view);
-            pass.bindTexture("Sampler0", atlas.getTextureView(), atlas.getSampler());
+            pass.bindTexture("Sampler0", atlas.getTextureView(), sampler);
             var linear = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.LINEAR);
             pass.bindTexture("Light0", layers.getFirst().lightmap, linear);
             pass.bindTexture("Light1", layers.get(layers.size() > 1 ? 1 : 0).lightmap, linear);
@@ -208,6 +232,7 @@ public final class LodRaycaster implements AutoCloseable {
     @Override
     public void close() {
         closeDepth();
+        if (anisotropic != null) anisotropic.close();
         view.close();
         buffers.close();
     }

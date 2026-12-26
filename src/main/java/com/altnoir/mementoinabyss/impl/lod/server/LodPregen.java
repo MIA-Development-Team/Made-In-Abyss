@@ -118,7 +118,11 @@ final class LodPregen {
                 var entry = it.next();
                 var work = entry.getValue();
                 if (work == null) {
-                    work = backend.prepare(entry.getLongKey(), backend.generating() < target, true);
+                    work =
+                            backend.request(
+                                    entry.getLongKey(),
+                                    LodBackend.Mode.PREGEN,
+                                    backend.generating() < target);
                     entry.setValue(work);
                 }
                 if (work == null || !work.isDone()) continue;
@@ -128,6 +132,7 @@ final class LodPregen {
                     entry.setValue(null);
                 } else if (work.resultNow() == null
                         || work.resultNow().minimum() == LodQuality.PREVIEW
+                        || (scale == 0 && work.resultNow().minimum() == LodQuality.PREDICTED)
                         || !backend.published(work.resultNow())) entry.setValue(null);
                 else it.remove();
             }

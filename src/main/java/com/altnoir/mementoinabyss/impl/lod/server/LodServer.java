@@ -174,8 +174,7 @@ public final class LodServer {
             resumeAt = tick + 10;
             return 0;
         }
-        // A continuous stream of cheap previews is normal. Keep a small
-        // native window while ticks are healthy, even if that queue never empties.
+        // Let manual pre-generation progress under sustained foreground load.
         if (MiaExecutors.backlogged()) {
             int floor = Math.max(1, workers / 2);
             if (tick % 10 == 0) window = Math.max(floor, window / 2);
@@ -200,7 +199,6 @@ public final class LodServer {
             return;
         }
         var ready = new ArrayList<LodStream>();
-        var nativeSources = new HashSet<LodBackend>();
         int radius = config.crossDimensionLodViewDistance.get() * 16;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             var viewer = viewers.get(player.getUUID());
@@ -211,18 +209,16 @@ public final class LodServer {
             }
             viewer.updateLinks();
             if (viewer.streams.isEmpty()) continue;
-            var anchor = player.getCamera().position();
             // Only this viewer's active dimensions share the coverage barrier.
-            int first = ready.size(), stage = 0;
+            int first = ready.size(), stage = LodClipmap.LEVELS;
             for (var stream : viewer.streams.values()) {
-                if (!stream.hasView(tick, anchor)) continue;
-                stage = Math.max(stage, stream.plan(tick, radius, viewer.streams.values()));
+                if (!stream.hasView(tick)) continue;
+                stage = Math.min(stage, stream.plan(tick, radius));
                 ready.add(stream);
             }
             for (int i = first; i < ready.size(); i++) {
                 var stream = ready.get(i);
                 stream.stage = stage;
-                if (stage == 0) nativeSources.add(stream.backend);
             }
         }
 
@@ -240,48 +236,27 @@ public final class LodServer {
         // an entire generation window when the camera moves.
         for (var backend : backends.values()) {
             int before = backend.generating();
-            backend.maintain(Math.max(0, foreground), nativeSources.contains(backend));
+            backend.maintain(Math.max(0, foreground));
             int added = backend.generating() - before;
             foreground -= added;
             running += added;
         }
         for (var stream : ready) stream.tick(tick);
+        for (var backend : backends.values()) backend.refineSaved();
 
-        ready.removeIf(stream -> !stream.canImprove());
-        int budget =
-                ready.isEmpty() && pregen == null ? 0 : backgroundLimit(server, workers, running);
-        if (budget > 0) improve(ready, budget, Math.max(0, budget - running));
-        if (tick % 20 == 0 && !viewers.isEmpty()) debug(budget);
-    }
-
-    private static void improve(List<LodStream> ready, int budget, int spare) {
-        int tiles = budget;
-        int remaining = ready.size() + (pregen != null ? 1 : 0);
-        // Rotate the manual pregen with automatic work even on a single worker.
-        if (pregen != null && (tiles > 1 || ready.isEmpty() || tick % remaining == 0)) {
-            var backend = pregen.backend;
-            int before = backend.generating();
-            int share = Math.min(pregen.remainingTiles(), Math.ceilDiv(tiles, remaining));
-            var result = pregen.tick(Math.ceilDiv(spare, remaining), share);
-            spare -= backend.generating() - before;
-            tiles -= share;
+        int budget = pregen == null ? 0 : backgroundLimit(server, workers, running);
+        if (pregen != null && budget > 0) {
+            var result =
+                    pregen.tick(
+                            Math.max(0, budget - running),
+                            Math.min(pregen.remainingTiles(), budget));
             if (result != null) {
                 lastStatus = result;
                 pregen = null;
                 MementoInAbyss.LOGGER.info("LOD pregen: {}", result);
             }
         }
-        // Count native admissions in columns. Each stream can also refine
-        // several small coarse pages without consuming native column slots.
-        int columns = Math.max(0, Math.min(tiles, spare));
-        remaining = ready.size();
-        for (var stream : ready) {
-            if (columns == 0) break;
-            int share = Math.ceilDiv(columns, remaining--);
-            int before = stream.backend.generating();
-            stream.improve(share);
-            columns -= stream.backend.generating() - before;
-        }
+        if (tick % 20 == 0 && !viewers.isEmpty()) debug(budget);
     }
 
     private static long sampleStart;
@@ -388,7 +363,7 @@ public final class LodServer {
         }
         viewer.updateLinks();
         var stream = viewer.streams.get(payload.linkId());
-        if (stream != null) stream.view(payload, tick, player.getCamera().position());
+        if (stream != null) stream.view(payload, tick);
     }
 
     public static void receiveCache(ServerPlayer player, LodCachePayload.Reply reply) {

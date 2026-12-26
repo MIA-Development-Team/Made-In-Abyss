@@ -231,20 +231,15 @@ public final class LodRenderer {
                 Vector4f value = clip.frustumPlane(plane, new Vector4f());
                 planes.add(new LodView.Plane(value.x, value.y, value.z, value.w));
             }
+            var target = client.getMainRenderTarget();
             double scale =
-                    Math.clamp(
-                            Math.abs(camera.projectionMatrix.m11())
-                                    * client.getMainRenderTarget().height
-                                    * .5,
-                            1,
-                            16384);
+                    .5
+                            * Math.max(
+                                    Math.abs(camera.projectionMatrix.m00()) * target.width,
+                                    Math.abs(camera.projectionMatrix.m11()) * target.height);
             cameraView =
                     new LodView(
-                            camera.pos.x,
-                            camera.pos.y,
-                            camera.pos.z,
-                            Math.min(scale, budgetBase * LodView.TARGET_CELL_PIXELS * .5),
-                            planes);
+                            camera.pos.x, camera.pos.y, camera.pos.z, scale, budgetBase, planes);
         } catch (IllegalArgumentException invalidProjection) {
             return;
         }

@@ -33,20 +33,6 @@ public record LodLink(
         int displayYOffset) {
     public static final int CAPTURE_RADIUS = 6;
 
-    // Keep the opposite rim and the shelves below it at block resolution even when
-    // screen-space LOD has contracted. The two overlapping windows must fit SIDE.
-    public int detailRadius(double x, double z) {
-        if (!source.equals(MiaDimensions.THE_ABYSS_LEVEL)
-                && !(source.equals(Level.OVERWORLD)
-                        && MementoInAbyss.CONFIGS.worldGenSection.overworldAbyssEnabled.get()))
-            return 0;
-        int wall = OverworldAbyss.configuredRadius();
-        // At most 640 (camera offset) + 576 (far rim) + 512 (camera
-        // window) + 96 (retention) blocks across a 120-section directory.
-        int radius = Math.min(576, wall + wall / 2);
-        return Math.hypot(x, z) <= Math.min(640, 2 * wall) ? radius : 0;
-    }
-
     public static LodLink local(Level level) {
         return new LodLink(
                 level.dimension().identifier().withPrefix("local/"),

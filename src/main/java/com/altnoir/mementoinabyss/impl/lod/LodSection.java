@@ -83,7 +83,8 @@ public final class LodSection {
     private static int classify(BlockState state) {
         if (state.isAir()) return 0;
         // Keep solid waterlogged blocks. A partial shape such as kelp contributes its water.
-        if (state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))
+        if (state.is(BlockTags.LEAVES)
+                || state.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, BlockPos.ZERO))
             return Block.getId(state);
         var fluid = state.getFluidState();
         return fluid.isEmpty() ? 0 : LodFluid.encode(fluid);
@@ -185,6 +186,8 @@ public final class LodSection {
     }
 
     public static LodSection grid(int[] voxels, int[] biomes, byte[] light) {
+        if (Arrays.mismatch(voxels, 0, 4095, voxels, 1, 4096) < 0)
+            return (voxels[0] == 0 ? AIR : uniform(voxels[0])).withEnvironment(biomes, light);
         return pack(i -> voxels[i]).withEnvironment(biomes, light);
     }
 

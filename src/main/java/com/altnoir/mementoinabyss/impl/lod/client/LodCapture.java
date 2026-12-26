@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -73,7 +74,9 @@ final class LodCapture {
         return false;
     }
 
-    void tick(ClientLevel level, ChunkPos center, LodView view, int radius) {
+    void tick(ClientLevel level, LocalPlayer player, int radius) {
+        var center = player.chunkPosition();
+        var position = player.position();
         minSection = level.getMinSectionY();
         captured.keySet()
                 .removeIf(
@@ -99,13 +102,16 @@ final class LodCapture {
                     double x = pos.getMinBlockX(),
                             z = pos.getMinBlockZ(),
                             reach = radius + LodView.GUARD_BLOCKS;
+                    double offsetX = Math.max(0, Math.abs(position.x - x - 8) - 8);
+                    double offsetZ = Math.max(0, Math.abs(position.z - z - 8) - 8);
+                    double remaining = reach * reach - offsetX * offsetX - offsetZ * offsetZ;
                     BitSet wanted = new BitSet();
                     for (int i = seen.nextClearBit(0);
                             i < level.getSectionsCount();
                             i = seen.nextClearBit(i + 1)) {
                         int y = (minSection + i) * 16;
-                        if (view.distanceSquared(x, y, z, x + 16, y + 16, z + 16) <= reach * reach
-                                && view.band(x, y, z, x + 16, y + 16, z + 16) != 2) wanted.set(i);
+                        double dy = Math.max(0, Math.abs(position.y - y - 8) - 8);
+                        if (dy * dy <= remaining) wanted.set(i);
                     }
                     if (wanted.isEmpty()) continue;
                     seen.or(wanted);

@@ -16,8 +16,7 @@ public final class LodClipmap {
     private LodClipmap() {}
 
     public static int levels(int radius, int base) {
-        // Even a small view needs a preview while native L0 chunks are generated.
-        int levels = 2;
+        int levels = 1;
         // Include a parent even at the outer transition when it overlaps the view limit.
         while (levels < LEVELS && radius > (base * 3 / 4) << (levels - 1)) levels++;
         return levels;
@@ -34,18 +33,14 @@ public final class LodClipmap {
     }
 
     public static int reach(int radius, int base, int level) {
-        return level == LEVELS - 1 ? radius : Math.min(radius, base << level);
+        // This is a residency budget only. Leave room for oblique pixels, whose
+        // forward depth can be substantially smaller than their distance to the eye.
+        int extent = Math.min(BASE, base + base / 4);
+        return level == LEVELS - 1 ? radius : Math.min(radius, extent << level);
     }
 
     public static int span(int level) {
         return 16 << level;
-    }
-
-    // Retain the complete chain of parents for the expanded native window at the shaft.
-    public static boolean inDetail(int detail, int span, double centerX, double centerZ) {
-        if (detail <= 0) return false;
-        double limit = detail + span * .75;
-        return centerX * centerX + centerZ * centerZ <= limit * limit;
     }
 
     public static long key(int level, int x, int y, int z, int minSection) {
