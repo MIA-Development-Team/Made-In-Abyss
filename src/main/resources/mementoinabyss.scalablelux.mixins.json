@@ -1,0 +1,11 @@
+{
+  "required": true,
+  "package": "com.altnoir.mementoinabyss.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "mixins": [
+    "lighting.ScalableLuxStarLightInterfaceMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

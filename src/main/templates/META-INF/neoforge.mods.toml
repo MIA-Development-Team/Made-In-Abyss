@@ -16,6 +16,18 @@ Memento In Abyss.
 [[mixins]]
 config="${mod_id}.mixins.json"
 
+[[mixins]]
+config="${mod_id}.iris.mixins.json"
+requiredMods=["iris"]
+
+[[mixins]]
+config="${mod_id}.scalablelux.mixins.json"
+requiredMods=["scalablelux"]
+
+[[mixins]]
+config="${mod_id}.sodium.mixins.json"
+requiredMods=["sodium"]
+
 #[[accessTransformers]]
 #file="META-INF/accesstransformer.cfg"
 

@@ -13,9 +13,11 @@ import net.neoforged.fml.loading.FMLLoader;
 import org.jetbrains.annotations.Nullable;
 
 public enum MiaMods {
+    DISTANTHORIZONS,
     IRIS,
     PONDER,
-    SODIUM;
+    SODIUM,
+    VOXY;
 
     @Getter private final String id;
     @Getter private final boolean isLoaded;

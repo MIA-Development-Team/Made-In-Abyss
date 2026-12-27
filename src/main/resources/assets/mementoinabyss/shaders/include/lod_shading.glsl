@@ -5,7 +5,7 @@ vec3 tintSample(ivec3 quart, int channel, vec3 fallback) {
     if (row == 0) return fallback;
     ivec3 v = quart & 3;
     int index = (v.y * 16 + v.z * 4 + v.x) * 4;
-    return unpackUnorm4x8(colors[tintBase + row - 1 + index + channel]).bgr;
+    return unpackUnorm4x8(tintOrWater[tintBase + row - 1 + index + channel]).bgr;
 }
 
 vec3 biomeColor(vec3 position, uint tint) {
@@ -99,9 +99,14 @@ vec2 lightAt(ivec3 p, Brick brick, int i) {
     return vec2(value & 15, (value >> 4) & 15);
 }
 
+// Six pairs of face layers followed by one metadata layer (LodMaterials).
+uint materialBase(uint id) {
+    return uint(bases.w) + (id == 65535u ? 0u : id) * 13u;
+}
+
 uint properties(Brick brick, int i) {
     uint id = materialAt(brick, i);
-    return id == 0u || id == 65535u ? 0u : layers[uint(bases.w) + id * 12u].light;
+    return id == 0u || id == 65535u ? 0u : layers[materialBase(id)].light;
 }
 
 // A face's probes usually share the center brick. Across a boundary the neighbor
@@ -140,9 +145,14 @@ vec3 vertexLight(vec3 value, uint flags) {
     float emission = float((flags >> 24u) & 15u);
     vec2 light = emission > 0.0 ? max(floor(value.xy), vec2(emission)) : value.xy;
     vec2 uv = (light + 0.5) / 16.0;
+#ifdef LOD_GBUFFER
+    // Interpolate the light coordinates instead of sampling the vanilla lightmap.
+    return vec3(uv, value.z);
+#else
     if (activeSource == 0) return textureLod(Light0, uv, 0.0).rgb * value.z;
     if (activeSource == 1) return textureLod(Light1, uv, 0.0).rgb * value.z;
     return textureLod(Light2, uv, 0.0).rgb * value.z;
+#endif
 }
 
 // LightCoordsUtil.smoothBlend substitutes a zero channel independently before averaging.
@@ -225,7 +235,7 @@ const uint LAVA = 0x40000000u;
 
 uint geometryInfo(uint id) {
     if (id == 0u || id == 65535u) return 0u;
-    uint info = layers[uint(bases.w) + id * 12u + 1u].light;
+    uint info = layers[materialBase(id) + 1u].light;
     return (info & (WATER | LAVA)) == 0u ? info & CUTOUT : info;
 }
 
@@ -235,7 +245,7 @@ vec2 faceUV(vec3 hit, int axis, int cell) {
 
 bool leafHit(Ray ray, Cursor c, int cell, uint id) {
     int face = 2 * c.axis + (ray.dir[c.axis] < 0.0 ? 1 : 0);
-    Layer layer = layers[uint(bases.w) + id * 12u + uint(face * 2)];
+    Layer layer = layers[materialBase(id) + uint(face * 2)];
     mat2 grad = tileGrad(c, ray.dir, 1.0 / float(cell));
     float footprint = max(length(grad[0]), length(grad[1]));
     vec2 uv = faceUV(rayOrigin + ray.dir * c.t, c.axis, cell);
@@ -249,19 +259,26 @@ vec3 fogged(vec3 color, vec3 dir, float t) {
 }
 
 // FluidRenderer uses max(light at the face, light one block up), no solid-face AO.
-vec4 fluidColor(Ray ray, Cursor hit, int cell, uint id, bool exiting) {
-    int face = hit.axis * 2 + ((ray.dir[hit.axis] < 0.0) != exiting ? 1 : 0);
-    Layer layer = layers[uint(bases.w) + id * 12u + uint(face * 2)];
-    vec3 pos = rayOrigin + ray.dir * hit.t;
+vec2 fluidSample(Ray ray, Cursor hit, int cell, int face, Layer layer, vec3 pos, out vec2 uv, out mat2 grad) {
     vec2 scale = hit.axis == 1 ? vec2(1.0) : vec2(0.5, -0.5);
-    vec2 uv = facePlane(pos, hit.axis) * scale;
-    mat2 grad = mat2(scale.x, 0.0, 0.0, scale.y) * tileGrad(hit, ray.dir, 1.0);
-    vec4 texel = sampleLayer(layer, fract(uv), grad, pos - ray.dir * 0.01);
+    uv = fract(facePlane(pos, hit.axis) * scale);
+    grad = mat2(scale.x, 0.0, 0.0, scale.y) * tileGrad(hit, ray.dir, 1.0);
     ivec3 p = hit.block & -cell;
     if (face == 2) p.y--;
     Brick brick = brickAt(p, currentLevel);
     vec2 light = max(probe(p, brick).xy, neighborLight(p, brick, p + ivec3(0, cell, 0)).xy);
     light.x = max(light.x, float((layer.light >> 8u) & 15u));
+    return light;
+}
+
+vec4 fluidColor(Ray ray, Cursor hit, int cell, uint id, bool exiting) {
+    int face = hit.axis * 2 + ((ray.dir[hit.axis] < 0.0) != exiting ? 1 : 0);
+    Layer layer = layers[materialBase(id) + uint(face * 2)];
+    vec3 pos = rayOrigin + ray.dir * hit.t;
+    vec2 uv;
+    mat2 grad;
+    vec2 light = fluidSample(ray, hit, cell, face, layer, pos, uv, grad);
+    vec4 texel = sampleLayer(layer, uv, grad, pos - ray.dir * 0.01);
     vec3 color = texel.rgb * vertexLight(vec3(light, 1.0), layer.light) * (float(layer.light & 255u) / 255.0);
     return vec4(fogged(color, ray.dir, hit.t), texel.a);
 }
@@ -277,7 +294,7 @@ vec4 solidColor(Cursor c, vec3 dir, uint id) {
     int face = c.axis * 2 + (dir[c.axis] < 0.0 ? 1 : 0);
     mat2 grad = tileGrad(c, dir, 1.0 / float(cell));
     vec2 uv = faceUV(hit, c.axis, cell);
-    uint index = uint(bases.w) + (id == 65535u ? 0u : id) * 12u + uint(face * 2);
+    uint index = materialBase(id) + uint(face * 2);
     Layer base = layers[index];
     Layer overlay = layers[index + 1u];
     overlay.light &= ~CUTOUT;

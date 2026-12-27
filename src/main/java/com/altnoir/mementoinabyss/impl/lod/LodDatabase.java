@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.sql.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.zip.*;
 import lombok.Getter;
 import net.minecraft.core.RegistryAccess;
@@ -20,10 +22,11 @@ import org.sqlite.JDBC;
 
 /** One connection per dimension. Run all statements on io, including transaction boundaries. */
 public final class LodDatabase implements AutoCloseable {
-    private static final int FORMAT_VERSION = 9;
+    // The server stores wire sections. Clients store prepared, palette-relative bricks.
+    private static final int SERVER_FORMAT = 9, CLIENT_FORMAT = 10;
     private final Deflater deflater = new Deflater(Deflater.BEST_SPEED);
     private final Inflater inflater = new Inflater();
-    private final byte[] scratch = new byte[32 * 1024];
+    private final byte[] scratch = new byte[32 * 1024], raw = new byte[scratch.length];
 
     @Getter
     private final ExecutorService io =
@@ -34,7 +37,7 @@ public final class LodDatabase implements AutoCloseable {
     private final String dimension;
     private final boolean client;
     private Connection db;
-    private PreparedStatement select, upsert, delete;
+    private PreparedStatement select, selectHash, upsert, delete;
     private int saved;
     @Getter private volatile boolean disabled;
 
@@ -77,6 +80,7 @@ public final class LodDatabase implements AutoCloseable {
                         select =
                                 db.prepareStatement(
                                         "SELECT size,hash,data FROM sections WHERE pos=?");
+                        selectHash = db.prepareStatement("SELECT hash FROM sections WHERE pos=?");
                         upsert =
                                 db.prepareStatement(
                                         "INSERT OR REPLACE INTO sections VALUES"
@@ -94,7 +98,7 @@ public final class LodDatabase implements AutoCloseable {
         var hash =
                 Hashing.sha256()
                         .newHasher()
-                        .putInt(FORMAT_VERSION)
+                        .putInt(client ? CLIENT_FORMAT : SERVER_FORMAT)
                         .putUnencodedChars(address)
                         .putLong(world.getMostSignificantBits())
                         .putLong(world.getLeastSignificantBits())
@@ -110,10 +114,32 @@ public final class LodDatabase implements AutoCloseable {
         return hash.hash().toString();
     }
 
+    public long hash(long key) throws SQLException {
+        if (disabled) return 0;
+        selectHash.setLong(1, key);
+        try (var row = selectHash.executeQuery()) {
+            return row.next() ? row.getLong(1) : 0;
+        }
+    }
+
     public @Nullable Section load(long key) throws SQLException {
+        return load(
+                key,
+                (buf, hash) -> {
+                    var section = Section.read(buf);
+                    if (section.key() != key
+                            || !section.validFor(minSection, count)
+                            || section.contentHash() != hash)
+                        throw new IllegalArgumentException("Invalid LOD section");
+                    return section;
+                });
+    }
+
+    public <T> @Nullable T load(long key, BiFunction<FriendlyByteBuf, Long, T> reader)
+            throws SQLException {
         if (disabled) return null;
         try {
-            return decode(key);
+            return decode(key, reader);
         } catch (DataFormatException | RuntimeException invalid) {
             // A damaged entry is a miss. Let the producer regenerate it.
             remove(key);
@@ -154,25 +180,31 @@ public final class LodDatabase implements AutoCloseable {
 
     public void put(Section section) throws SQLException {
         if (disabled) return;
-        var buf =
-                new FriendlyByteBuf(Unpooled.buffer(section.encodedSize(), section.encodedSize()));
+        put(section.key(), section.contentHash(), section::write);
+    }
+
+    public void put(long key, long hash, Consumer<FriendlyByteBuf> writer) throws SQLException {
+        if (disabled) return;
+        var buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(raw).clear());
         try {
-            section.write(buf);
+            writer.accept(buf);
             int size = buf.readableBytes();
-            byte[] bytes = new byte[size];
-            buf.readBytes(bytes);
+            byte[] bytes = raw;
+            int length = size;
             if (size > 256) {
                 deflater.reset();
-                deflater.setInput(bytes);
+                deflater.setInput(raw, 0, size);
                 deflater.finish();
                 int compressed = deflater.deflate(scratch, 0, size);
-                if (deflater.finished() && compressed < size)
-                    bytes = Arrays.copyOf(scratch, compressed);
+                if (deflater.finished() && compressed < size) {
+                    bytes = scratch;
+                    length = compressed;
+                }
             }
-            upsert.setLong(1, section.key());
+            upsert.setLong(1, key);
             upsert.setInt(2, size);
-            upsert.setLong(3, section.contentHash());
-            upsert.setBytes(4, bytes);
+            upsert.setLong(3, hash);
+            upsert.setBytes(4, Arrays.copyOf(bytes, length));
             upsert.executeUpdate();
             saved++;
         } finally {
@@ -194,13 +226,15 @@ public final class LodDatabase implements AutoCloseable {
         db.commit();
     }
 
-    private @Nullable Section decode(long key) throws SQLException, DataFormatException {
+    private <T> @Nullable T decode(long key, BiFunction<FriendlyByteBuf, Long, T> reader)
+            throws SQLException, DataFormatException {
         select.setLong(1, key);
         try (var row = select.executeQuery()) {
             if (!row.next()) return null;
             int size = row.getInt(1);
             if (size < 1 || size > scratch.length) throw new DataFormatException();
             byte[] bytes = row.getBytes(3);
+            if (bytes.length > size) throw new DataFormatException();
             if (bytes.length < size) {
                 inflater.reset();
                 inflater.setInput(bytes);
@@ -210,12 +244,9 @@ public final class LodDatabase implements AutoCloseable {
             }
             var buf = new FriendlyByteBuf(Unpooled.wrappedBuffer(bytes, 0, size));
             try {
-                var section = Section.read(buf);
-                if (buf.isReadable()
-                        || section.key() != key
-                        || !section.validFor(minSection, count)
-                        || section.contentHash() != row.getLong(2)) throw new DataFormatException();
-                return section;
+                var value = reader.apply(buf, row.getLong(2));
+                if (buf.isReadable()) throw new DataFormatException();
+                return value;
             } finally {
                 buf.release();
             }
@@ -243,6 +274,7 @@ public final class LodDatabase implements AutoCloseable {
                     try (var connection = db) {
                         if (delete != null) delete.close();
                         if (select != null) select.close();
+                        if (selectHash != null) selectHash.close();
                         if (upsert != null) upsert.close();
                     } catch (SQLException failure) {
                         disable(failure);

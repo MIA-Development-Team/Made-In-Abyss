@@ -1,6 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.compat.iris.IrisRenderCompat;
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
 import com.altnoir.mementoinabyss.impl.lod.LodLightLayers;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
@@ -42,8 +43,9 @@ public final class LodRenderer {
     private static boolean connected;
     private static boolean failed;
     private static @Nullable LodRaycaster raycaster;
-    private static long submitNanos;
-    private static int detail = 100, quietTicks;
+    private static long submitNanos, lastFrame, lastDrain;
+    private static long frameNanos = 16_666_667L;
+    private static int detail = 100, quietTicks, firstSource;
     private static long tick, sequence, reportedAt;
     private static @Nullable LodViewPayload reported;
     private static @Nullable LodView lastView;
@@ -62,7 +64,8 @@ public final class LodRenderer {
     private static boolean enabled() {
         return !failed
                 && LodRaycaster.unavailableReason == null
-                && MementoInAbyss.CONFIGS.graphsSection.crossDimensionLodEnabled.get();
+                && MementoInAbyss.CONFIGS.graphsSection.crossDimensionLodEnabled.get()
+                && (!IrisRenderCompat.shaders() || IrisRenderCompat.lod() != null);
     }
 
     public static boolean isActive() {
@@ -119,6 +122,25 @@ public final class LodRenderer {
 
     public static DebugStats debugStats() {
         return primary().debugStats(raycaster == null ? 0 : raycaster.storageBytes(), submitNanos);
+    }
+
+    static String cacheStatus() {
+        long hits = 0, reads = 0;
+        int staged = 0;
+        for (var context : SOURCES.values()) {
+            var cache = context.getCache();
+            if (cache == null) continue;
+            hits += cache.getHits();
+            reads += cache.getReads();
+            staged += cache.getOutstanding();
+        }
+        return "LOD disk cache (all sources) "
+                + hits
+                + "/"
+                + reads
+                + " hits, "
+                + staged
+                + " pending";
     }
 
     public static void accept(LodBatchPayload payload, boolean memoryConnection) {
@@ -201,16 +223,53 @@ public final class LodRenderer {
 
     public static void clientTick() {
         MiaExecutors.refreshThreadLimit();
+        IrisRenderCompat.syncLodConfig();
         var client = Minecraft.getInstance();
         boolean enabled = synchronize(client);
         if (crossing != null && crossing.connection.hasClientLoaded()) crossing = null;
         if (enabled) {
             tick++;
             if (raycaster != null) updateDetail(raycaster.pressure(MAPS));
-            for (var context : SOURCES.values()) context.clientTick(client, world);
+            for (var context : SOURCES.values()) context.clientTick(client);
+            // Continue servicing a stream behind loading screens without charging
+            // a second budget on normal frames.
+            if (System.nanoTime() - lastDrain > 100_000_000L) drain(1_000_000L, null);
         }
         if (client.getConnection() == null) reportedServerEnabled = null;
         else reportEnabled(enabled);
+    }
+
+    // Use spare frame time when capped and keep draining at a lower rate when
+    // busy. Clamp pauses and share a single time allowance across dimensions.
+    private static long frameBudget(Minecraft client) {
+        long now = System.nanoTime();
+        if (lastFrame != 0) {
+            long interval = Math.clamp(now - lastFrame, 4_000_000L, 50_000_000L);
+            frameNanos += (interval - frameNanos) / 8;
+        }
+        lastFrame = now;
+        long spare = Math.max(0L, frameNanos - client.getFrameTimeNs());
+        // Reserve 1.25% of the frame plus 2.5% of the slack for the CPU side.
+        // Uploading the resulting dirty ranges still costs time later in the frame.
+        return Math.clamp(frameNanos / 80 + spare / 40, 250_000L, 2_000_000L);
+    }
+
+    private static void drain(long budget, @Nullable Vec3 eye) {
+        lastDrain = System.nanoTime();
+        // Rotate only the service order. The shared GPU buffer layout stays stable.
+        int size = links.size(), pending = 0;
+        for (var context : SOURCES.values()) if (context.hasPendingPages()) pending++;
+        for (int i = 0; i < size; i++) {
+            var link = links.get((firstSource + i) % size);
+            var context = SOURCES.get(link.source());
+            // Idle sources still update their plans but need no reserved share.
+            int shares = Math.max(1, pending);
+            if (context.hasPendingPages()) pending--;
+            long start = System.nanoTime();
+            context.drainPayloads(Math.max(0, budget) / shares, eye, reported);
+            budget -= System.nanoTime() - start;
+        }
+        if (++firstSource >= size) firstSource = 0;
     }
 
     private static void updateDetail(double load) {
@@ -292,6 +351,7 @@ public final class LodRenderer {
     }
 
     public static void render(RenderLevelStageEvent.AfterOpaqueBlocks event) {
+        if (IrisRenderCompat.shadowPass()) return;
         var client = Minecraft.getInstance();
         if (!synchronize(client)) return;
         var camera = event.getLevelRenderState().cameraRenderState;
@@ -320,6 +380,7 @@ public final class LodRenderer {
         LAYERS.clear();
         try {
             reportView(cameraView);
+            drain(frameBudget(client), camera.pos);
             for (var context : SOURCES.values()) {
                 var layer = context.prepare(camera.pos, cameraView, clip);
                 var map = context.getBricks();
@@ -355,6 +416,9 @@ public final class LodRenderer {
         local = null;
         cameraView = null;
         detail = 100;
+        lastFrame = lastDrain = 0;
+        firstSource = 0;
+        frameNanos = 16_666_667L;
         quietTicks = 0;
         reported = null;
         lastView = null;

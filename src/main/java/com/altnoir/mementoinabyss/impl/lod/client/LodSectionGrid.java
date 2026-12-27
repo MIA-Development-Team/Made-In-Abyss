@@ -23,7 +23,7 @@ final class LodSectionGrid implements AutoCloseable {
 
     // Resolve has finished using binding 4. Read a tiny summary on a later frame,
     // never waiting for the GPU or mapping the full history on the render thread.
-    void sample(LodView view, int width, int height, boolean zeroToOne) {
+    void sample(LodView view, int width, int height, boolean zeroToOne, boolean gbuffer) {
         if (fence != 0) return;
         // Still views need only the one-second heartbeat. Resume at 4 Hz on movement.
         long now = System.nanoTime();
@@ -41,7 +41,7 @@ final class LodSectionGrid implements AutoCloseable {
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, result);
             glUseProgram(visibility);
-            glUniform3i(0, width, height, zeroToOne ? 1 : 0);
+            glUniform3i(0, width, height, gbuffer ? 2 : zeroToOne ? 1 : 0);
             glDispatchCompute(LodView.COLUMNS, LodView.ROWS, 1);
             glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
             fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);

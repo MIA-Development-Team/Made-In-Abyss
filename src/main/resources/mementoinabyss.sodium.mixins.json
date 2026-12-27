@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "com.altnoir.mementoinabyss.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "lighting.SodiumClonedChunkSectionMixin",
+    "client.SodiumShaderInterfaceMixin",
+    "client.SodiumWorldRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -68,6 +68,7 @@ public final class LodDebugEntry implements DebugScreenEntry {
                         client.pendingPayloadBytes() / 1024,
                         client.pendingArrayBytes() / 1024,
                         client.pendingMaterials()));
+        displayer.addLine(LodRenderer.cacheStatus());
         var view = LodRenderer.getCameraView();
         if (view != null)
             displayer.addLine(

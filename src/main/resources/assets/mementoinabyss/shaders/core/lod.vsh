@@ -29,9 +29,9 @@ void main() {
         movement[3] = vec4(EyeDelta.xyz, 1.0);
         toPrevious = previousClip * movement * unproject;
     }
-#else
-    // Only the left ceil(width/2) columns run. Each spans two output pixels.
-    corner.x *= 2.0;
+#elif !defined(LOD_GBUFFER)
+    // Only native TAA uses two output pixels per traced column.
+    if (Sampling.w == 0.0) corner.x *= 2.0;
 #endif
     vec4 center = unproject * vec4(0.0, 0.0, -1.0, 0.0);
     vec4 nearPoint = unproject * vec4(corner * 2.0 - 1.0, Settings.y - 1.0, 1.0);

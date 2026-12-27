@@ -1,7 +1,9 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
+import com.altnoir.mementoinabyss.compat.iris.IrisRenderCompat;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
+import com.altnoir.mementoinabyss.impl.lod.LodPlanner;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.client.LodRaycaster.Layer;
 import com.altnoir.mementoinabyss.impl.lod.client.LodRenderer.DebugStats;
@@ -9,11 +11,14 @@ import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
 import com.altnoir.mementoinabyss.impl.lod.network.LodReceiptPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodViewPayload;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.Getter;
 import net.minecraft.client.Minecraft;
@@ -34,8 +39,8 @@ import org.jspecify.annotations.Nullable;
 
 /** One resident BrickMap per source, independent of the current network stream. Only the ingress mailbox is touched off-thread. */
 final class LodRenderContext {
-    private static final int RECEIVE_ITEMS_PER_FRAME = 32;
-    private static final long PAYLOAD_DRAIN_BUDGET_NANOS = 650_000L;
+    // Negative IDs are speculative. A positive ID belongs to the server stream.
+    private static final long LOCAL = -1L;
     private static final int MAX_PENDING_PAYLOADS = 256;
     private static final int MAX_PENDING_PAYLOAD_BYTES = 2 * 1024 * 1024;
     private String linkId;
@@ -47,7 +52,9 @@ final class LodRenderContext {
     @Getter(AccessLevel.PACKAGE)
     private @Nullable LodBrickMap bricks;
 
+    @Getter(AccessLevel.PACKAGE)
     private @Nullable LodCache cache;
+
     private LodMaterials materials = new LodMaterials();
     private @Nullable Lightmap sourceLightmap;
     private @Nullable EnvironmentAttributeSystem environment;
@@ -58,8 +65,8 @@ final class LodRenderContext {
 
     private final LodIngress INGRESS =
             new LodIngress(MAX_PENDING_PAYLOADS, MAX_PENDING_PAYLOAD_BYTES, 16 * 1024 * 1024);
+    private final ArrayDeque<LodCachePayload> checks = new ArrayDeque<>();
     private final Long2LongOpenHashMap published = new Long2LongOpenHashMap();
-    private long lastReceiveNanos;
     private long clientTick;
 
     private final Long2LongLinkedOpenHashMap retired = new Long2LongLinkedOpenHashMap();
@@ -102,8 +109,9 @@ final class LodRenderContext {
     }
 
     void captured(List<Section> sections) {
-        for (var section : sections) if (published.containsKey(section.key())) apply(section);
-        if (cache != null) cache.store(sections);
+        if (cache == null) return;
+        sections.removeIf(section -> !published.containsKey(section.key()));
+        cache.store(sections);
     }
 
     void probe(LodCachePayload batch) {
@@ -113,19 +121,71 @@ final class LodRenderContext {
         if (cache == null) cache = new LodCache(link, batch.world(), Minecraft.getInstance());
         if (batch.requests().isEmpty()) return;
         if (batch.release()) {
-            for (var request : batch.requests()) {
-                long key = request.key();
-                published.remove(key);
-                if (capture != null && LodClipmap.level(key) == 0) capture.invalidateSection(key);
-                if (bricks != null && bricks.hasSection(key)) retire(key);
-            }
-        } else {
-            for (var request : batch.requests()) {
-                retired.remove(request.key());
-                published.put(request.key(), batch.id());
-            }
-            cache.request(batch, bricks);
+            for (var request : batch.requests()) release(request.key());
+            return;
         }
+        for (var request : batch.requests()) {
+            long key = request.key();
+            retired.remove(key);
+            published.put(key, batch.id());
+            if (capture != null && LodClipmap.level(key) == 0) capture.invalidateSection(key);
+        }
+        // At most eight probes are active on the server. If it times out while
+        // paused, discard the expired request rather than grow the inbox.
+        if (checks.size() >= 8) checks.removeFirst();
+        checks.addLast(batch);
+        confirm();
+    }
+
+    private void release(long key) {
+        published.remove(key);
+        if (cache != null) cache.cancel(key);
+        if (capture != null && LodClipmap.level(key) == 0) capture.invalidateSection(key);
+        if (bricks != null && bricks.hasSection(key)) retire(key);
+    }
+
+    private void confirm() {
+        var current = cache;
+        if (current == null) return;
+        // A batch waiting for a read slot must not block already available hashes.
+        if (!checks.isEmpty()) checks.removeIf(batch -> current.check(batch, bricks, published));
+        current.confirm(this);
+    }
+
+    // The handshake identifies the world and server radius. Everything else
+    // needed to start a local read is already available from the camera.
+    private void plan(Vec3 eye, LodViewPayload view) {
+        if (cache == null || serverViewRadius == 0) return;
+        var planner = cache.planner;
+        planner.update(clientTick, eye, Math.min(serverViewRadius, view.radius()), view);
+        if (planner.busy()) return;
+        int limit = LodCachePayload.MAX_REQUESTS;
+        while (planner.hasRemoved() && limit-- > 0) {
+            long key = planner.remove();
+            if (published.get(key) == LOCAL) release(key);
+        }
+        if (planner.hasRemoved()
+                || planner.remaining() == 0
+                || !cache.canPrefetch()
+                || LodRenderer.full()) return;
+        var keys = new LongArrayList(LodCachePayload.MAX_REQUESTS);
+        while (planner.remaining() > 0 && limit > 0) {
+            for (int level = 0; level < LodClipmap.LEVELS; level++) {
+                int count = LodPlanner.weight(level);
+                while (count-- > 0 && planner.hasNext(level) && limit > 0) {
+                    limit--;
+                    long key = planner.next(level);
+                    if (published.putIfAbsent(key, LOCAL) != 0) continue;
+                    retired.remove(key);
+                    if (bricks == null || !bricks.hasSection(key)) keys.add(key);
+                }
+            }
+        }
+        if (!keys.isEmpty()) cache.prefetch(keys);
+    }
+
+    boolean hasPendingPages() {
+        return cache != null && (cache.getOutstanding() > 0 || INGRESS.size() > 0);
     }
 
     boolean hasPendingReleases() {
@@ -136,30 +196,28 @@ final class LodRenderContext {
         retired.putIfAbsent(key, clientTick + 40);
     }
 
-    private void drainPayloads(LodLink activeLink) {
+    void drainPayloads(long budget, @Nullable Vec3 eye, @Nullable LodViewPayload view) {
         long started = System.nanoTime();
-        lastReceiveNanos = started;
         if (INGRESS.takeReset()) resetStream();
-        for (int i = 0; i < RECEIVE_ITEMS_PER_FRAME; i++) {
-            var rejected = INGRESS.pollRejected();
-            if (rejected == null) break;
-            if (rejected.linkId().equals(activeLink.id().toString()))
-                ClientPacketDistributor.sendToServer(rejected);
+        if (eye != null && view != null) plan(eye, view);
+        for (var rejected = INGRESS.pollRejected();
+                rejected != null;
+                rejected = INGRESS.pollRejected())
+            if (rejected.linkId().equals(linkId)) ClientPacketDistributor.sendToServer(rejected);
+        confirm();
+        while (cache != null && !LodRenderer.full()) {
+            boolean progress = !cache.full() && applyNextNetwork();
+            if (cache == null) break;
+            if (!cache.full() && capture != null)
+                progress |= capture.publish(Minecraft.getInstance().level, this);
+            // Check the clock between small groups, regardless of network packet size.
+            for (int i = 0; i < 8 && cache.publish(this); i++) progress = true;
+            if (!progress || System.nanoTime() - started >= budget) break;
         }
-        for (int i = 0; i < RECEIVE_ITEMS_PER_FRAME; i++) {
-            if (LodRenderer.full()) break;
-            boolean local = cache != null && cache.publish(this);
-            boolean packet = applyNextNetwork(activeLink);
-            boolean captured =
-                    capture != null && capture.publish(Minecraft.getInstance().level, this);
-            if ((!local && !packet && !captured)
-                    || System.nanoTime() - started >= PAYLOAD_DRAIN_BUDGET_NANOS) break;
-        }
-        // Retire in small batches. An immediate turn back can reclaim a page
-        // directly without a disk read, a new upload or a hole in the frame.
+        if (cache != null) cache.flush();
         if (bricks != null && !retired.isEmpty()) {
             boolean pressure = LodRenderer.overBudget() || LodRenderer.full();
-            long deadline = started + PAYLOAD_DRAIN_BUDGET_NANOS + 250_000L;
+            long deadline = started + budget + 250_000L;
             for (int i = 0; i < 512 && !retired.isEmpty(); i++) {
                 long key = retired.firstLongKey();
                 if (!pressure && clientTick < retired.get(key)) break;
@@ -171,56 +229,57 @@ final class LodRenderContext {
         receiveNanos = System.nanoTime() - started;
     }
 
-    private boolean applyNextNetwork(LodLink link) {
+    private boolean applyNextNetwork() {
         var poll = INGRESS.poll();
         if (poll.reset()) resetStream();
         var payload = poll.payload();
         if (payload == null) return false;
         if (!linkId.equals(payload.linkId())) return true;
         var height = link.sourceHeight();
+        if (cache == null) {
+            ClientPacketDistributor.sendToServer(LodReceiptPayload.of(payload, false));
+            return true;
+        }
         for (var section : payload.sections()) {
             if (!section.validFor(height.minY() >> 4, height.height() / 16)) {
                 ClientPacketDistributor.sendToServer(LodReceiptPayload.of(payload, false));
                 return true;
             }
         }
-        for (var section : payload.sections()) publish(payload.id(), section);
-        if (cache != null) cache.store(payload.sections());
+        var updates = new ArrayList<Section>(payload.sections().size());
+        for (var section : payload.sections()) {
+            long key = section.key();
+            long request = published.get(key);
+            if (request <= 0 || request > payload.id()) continue;
+            published.put(key, payload.id());
+            if (capture != null && LodClipmap.level(key) == 0) capture.invalidateSection(key);
+            updates.add(section);
+        }
+        cache.store(updates);
         ClientPacketDistributor.sendToServer(LodReceiptPayload.of(payload, true));
         return true;
     }
 
-    void clientTick(Minecraft client, @Nullable UUID world) {
+    void clientTick(Minecraft client) {
         clientTick++;
         refreshMaterialGeneration(client);
-        if (capture != null) {
-            if (world != null && cache == null) {
-                cache = new LodCache(link, world, client);
-                capture.invalidateAll();
-            }
+        confirm();
+        if (capture != null && cache != null)
             capture.tick(client.level, client.player, published.keySet());
-        }
-        if (System.nanoTime() - lastReceiveNanos >= 50_000_000L) drainPayloads(link);
-        // A rebound source keeps its BrickMap while the new stream reacquires it.
         if (bricks != null && clientTick - boundAt == 100)
             bricks.retire(this::retire, published::containsKey);
     }
 
-    void publish(long id, Section section) {
-        // A late disk read or data batch must not revive a released page or replace a newer one.
-        long request = published.get(section.key());
-        if (request == 0 || request > id) return;
-        published.put(section.key(), id);
-        apply(section);
-        if (capture != null && LodClipmap.level(section.key()) == 0)
-            capture.invalidateSection(section.key());
+    void missed(long key) {
+        published.remove(key, LOCAL);
     }
 
-    private void apply(Section section) {
+    void publish(LodBrickPage page) {
+        if (!published.containsKey(page.key)) return;
         var height = link.sourceHeight();
         if (bricks == null)
             bricks = new LodBrickMap(height.minY() >> 4, height.height(), materials.table);
-        bricks.apply(section, materials, Minecraft.getInstance().level);
+        bricks.apply(page, materials);
     }
 
     void disconnect() {
@@ -254,6 +313,7 @@ final class LodRenderContext {
         cache = null;
         if (capture != null) capture.invalidateAll();
         boundAt = clientTick;
+        checks.clear();
         published.clear();
         retired.clear();
     }
@@ -262,7 +322,6 @@ final class LodRenderContext {
         var minecraft = Minecraft.getInstance();
         var level = minecraft.level;
         if (level == null) return null;
-        drainPayloads(link);
         if (bricks == null || bricks.getCount() == 0) return null;
         int radius = Math.min(serverViewRadius, LodRenderer.requestedRadius());
         if (link.local() && coverageTick != clientTick) {
@@ -296,7 +355,8 @@ final class LodRenderContext {
     // looking back up at the overworld from a fixed-time dimension.
     private GpuTextureView lightmap(ClientLevel level, DimensionType source, Vec3 pos) {
         var mc = Minecraft.getInstance();
-        if (link.local()) return mc.gameRenderer.levelLightmap();
+        // Pack shaders receive raw light and share Iris's active world lightmap.
+        if (link.local() || IrisRenderCompat.shaders()) return mc.gameRenderer.levelLightmap();
         var current = mc.gameRenderer.getGameRenderState().lightmapRenderState;
         if (sourceLightmap == null || environment == null) {
             var builder =

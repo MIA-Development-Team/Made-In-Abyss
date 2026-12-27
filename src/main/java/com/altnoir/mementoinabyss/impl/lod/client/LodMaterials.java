@@ -1,8 +1,10 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.compat.MiaMods;
+import com.altnoir.mementoinabyss.compat.iris.IrisRenderCompat;
 import com.altnoir.mementoinabyss.compat.sodium.SodiumLodCompat;
 import com.altnoir.mementoinabyss.impl.lod.LodFluid;
+import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -49,7 +51,10 @@ final class LodMaterials {
     private static final int CUTOUT = 1 << 28;
     private static final int GEOMETRY_WORD =
             2 * LAYER_WORDS - 1; // Unused first overlay's light field
-    final LodBuffer table = new LodBuffer(6 * 2 * LAYER_WORDS);
+    // The final layer carries per-material metadata, independent of the six face pairs.
+    private static final int PACK_ID = 12 * LAYER_WORDS + 7;
+    final LodBuffer table = new LodBuffer(13 * LAYER_WORDS);
+    private @Nullable Object2IntMap<BlockState> blockIds;
 
     private final Map<Integer, Integer> byState = new HashMap<>();
     private final List<Integer> states = new ArrayList<>();
@@ -74,9 +79,17 @@ final class LodMaterials {
             table.get(slot)[GEOMETRY_WORD] =
                     LodFluid.interval(state, LodFluid.block(state).getFluidState(), bedMaterial);
         }
+        // Geometry can be visible before the model queue reaches this material.
+        table.get(slot)[PACK_ID] = packId(state);
         byState.put(state, slot);
         states.add(state);
         return slot;
+    }
+
+    private int packId(int state) {
+        if (blockIds == null) return 0;
+        var block = LodFluid.kind(state) != 0 ? LodFluid.block(state) : Block.stateById(state);
+        return blockIds.getOrDefault(block, 0);
     }
 
     int pending() {
@@ -87,7 +100,7 @@ final class LodMaterials {
         for (int i = 1; i <= resolved; i++) {
             var data = table.get(i);
             int interval = LodFluid.kind(states.get(i - 1)) != 0 ? data[GEOMETRY_WORD] : 0;
-            Arrays.fill(data, 0);
+            Arrays.fill(data, 0, PACK_ID, 0);
             if (LodFluid.kind(interval) != 0) data[GEOMETRY_WORD] = interval;
             table.dirty.set(i);
         }
@@ -96,6 +109,15 @@ final class LodMaterials {
     }
 
     void prepare(ClientLevel level, CardinalLighting lighting) {
+        var ids = IrisRenderCompat.blockIds();
+        if (ids != blockIds) {
+            // Changing a pack does not necessarily rebake the block models.
+            blockIds = ids;
+            for (int i = 0; i < states.size(); i++) {
+                table.get(i + 1)[PACK_ID] = packId(states.get(i));
+                table.dirty.set(i + 1);
+            }
+        }
         for (int budget = 16; budget > 0 && resolved < states.size(); budget--) {
             resolve(level, states.get(resolved), resolved + 1, lighting);
             resolved++;

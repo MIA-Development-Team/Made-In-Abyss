@@ -26,8 +26,6 @@
     "worldgen.SurfaceSystemMixin",
     "worldgen.MinecraftServerMixin",
     "lighting.LayerLightSectionStorageMixin",
-    "lighting.ScalableLuxStarLightInterfaceMixin",
-    "lighting.SodiumClonedChunkSectionMixin",
     "lighting.SkyLightEngineMixin",
     "lighting.SkyLightSectionStorageMixin",
     "weather.LevelWeatherMixin",
@@ -46,8 +44,6 @@
     "client.ClientLevelMixin",
     "client.ClientPacketListenerMixin",
     "client.RenderSectionMixin",
-    "client.SodiumShaderInterfaceMixin",
-    "client.SodiumWorldRendererMixin",
     "client.WaitingForPlayerChunkMixin",
     "client.FogRendererMixin",
     "client.SkyRendererMixin"

@@ -21,7 +21,8 @@ final class LodPyramid {
     private final LodDatabase db;
     private final LodVolume volume;
     private final int min;
-    private final LongLinkedOpenHashSet queued = new LongLinkedOpenHashSet();
+    // Nonzero values are client digests. Zero requests a full read.
+    private final Long2LongLinkedOpenHashMap queued = new Long2LongLinkedOpenHashMap();
     private final LongOpenHashSet reading = new LongOpenHashSet();
     private final LongLinkedOpenHashSet missing = new LongLinkedOpenHashSet();
     private final Long2ObjectOpenHashMap<Section> writes = new Long2ObjectOpenHashMap<>();
@@ -87,8 +88,12 @@ final class LodPyramid {
 
     // True when a miss is known. The cache handshake and these reads run concurrently.
     boolean missed(long key) {
+        return missed(key, 0);
+    }
+
+    boolean missed(long key, long hash) {
         if (missing.contains(key) || db.isDisabled()) return true;
-        if (!reading.contains(key) && queued.size() < 8192) queued.add(key);
+        if (!reading.contains(key) && queued.size() < 8192) queued.putIfAbsent(key, hash);
         return false;
     }
 
@@ -130,24 +135,28 @@ final class LodPyramid {
         if (!closing && busy()) return;
         int count = closing ? 0 : Math.min(queued.size(), 1024);
         if (count == 0 && writes.isEmpty() && invalidated.isEmpty()) return;
-        var keys = new long[count];
+        var reads = new Long2LongOpenHashMap(count);
         for (int i = 0; i < count; i++) {
-            keys[i] = queued.removeFirstLong();
-            reading.add(keys[i]);
+            long key = queued.firstLongKey();
+            reads.put(key, queued.removeFirstLong());
+            reading.add(key);
         }
         var pages = new ArrayList<>(writes.values());
         var dirty = invalidated.toLongArray();
         writes.clear();
         invalidated.clear();
         batches++;
-        db.getIo().execute(() -> transact(keys, dirty, pages));
+        db.getIo().execute(() -> transact(reads, dirty, pages));
     }
 
-    private void transact(long[] keys, long[] dirty, List<Section> pages) {
+    private void transact(Long2LongOpenHashMap reads, long[] dirty, List<Section> pages) {
         var loaded = new Long2ObjectOpenHashMap<Section>();
         var changed = new ArrayList<Section>();
         try {
-            for (long key : keys) {
+            for (var check : reads.long2LongEntrySet()) {
+                long key = check.getLongKey(), hash = check.getLongValue();
+                if (hash != 0 && db.hash(key) == hash) continue;
+                check.setValue(0L);
                 var page = db.load(key);
                 if (page != null) loaded.put(key, page);
             }
@@ -158,19 +167,26 @@ final class LodPyramid {
             changed.clear();
             db.disable(failure);
         } finally {
-            completed.add(() -> publish(keys, loaded, changed));
+            completed.add(() -> publish(reads, loaded, changed));
         }
     }
 
     private void publish(
-            long[] keys, Long2ObjectOpenHashMap<Section> loaded, List<Section> changed) {
+            Long2LongOpenHashMap reads,
+            Long2ObjectOpenHashMap<Section> loaded,
+            List<Section> changed) {
         batches--;
-        for (long key : keys)
-            if (reading.remove(key)) {
-                var page = loaded.get(key);
-                if (page == null) missing.add(key);
-                else owner.restore(page, false);
+        for (var check : reads.long2LongEntrySet()) {
+            long key = check.getLongKey();
+            if (!reading.remove(key)) continue; // superseded by an edit
+            if (check.getLongValue() != 0 && !db.isDisabled()) {
+                owner.remember(key, check.getLongValue());
+                continue;
             }
+            var page = loaded.get(key);
+            if (page == null) missing.add(key);
+            else owner.restore(page, false);
+        }
         for (var page : changed) {
             missing.remove(page.key());
             owner.restore(page, true);

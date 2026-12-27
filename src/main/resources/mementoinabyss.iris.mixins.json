@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "com.altnoir.mementoinabyss.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "client.IrisShaderPackMixin",
+    "client.IrisProgramSetMixin",
+    "client.IrisRenderingPipelineMixin",
+    "client.IrisFinalPassMixin",
+    "client.IrisSamplersMixin",
+    "client.IrisOverlayMixin"
+  ]
+}

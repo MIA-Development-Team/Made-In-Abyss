@@ -4,26 +4,32 @@ import static org.lwjgl.opengl.ATIMeminfo.GL_VBO_FREE_MEMORY_ATI;
 import static org.lwjgl.opengl.GL43C.*;
 import static org.lwjgl.opengl.NVXGPUMemoryInfo.GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX;
 
+import com.altnoir.mementoinabyss.compat.iris.IrisLodPipeline;
 import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 import java.util.List;
 import lombok.AccessLevel;
 import lombok.Getter;
 import org.jspecify.annotations.Nullable;
+import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL;
 
 /** Blaze3D does not expose shader storage bindings. Confine raw GL state to the LOD draw. */
 final class LodGpuBuffers implements AutoCloseable {
     private static final int TARGET = GL_SHADER_STORAGE_BUFFER;
+    private static final int TINTS = 5;
     private static final int WORLD_BUFFERS = 6;
-    private static final int BINDINGS = WORLD_BUFFERS + 2; // Nearby grid and checkerboard hits.
+    private static final int BINDINGS = WORLD_BUFFERS + 2; // Nearby grid and ray hits.
     private static final int PREVIOUS_FRAME = BINDINGS;
     private static final int CURRENT_FRAME = BINDINGS + 1;
     private static final long DIRECTORY_BYTES = (long) LodBrickMap.DIRECTORY_WORDS * Integer.BYTES;
     private final int[] names = new int[BINDINGS + 2];
     private final long[] capacity = new long[names.length];
-    private final int[] previous = new int[BINDINGS];
-    private final long[] start = new long[BINDINGS], length = new long[BINDINGS];
+    private int[] previous = new int[BINDINGS];
+    private long[] start = new long[BINDINGS], length = new long[BINDINGS];
     private final long limit = glGetInteger64(GL_MAX_SHADER_STORAGE_BLOCK_SIZE);
+
+    private final IntBuffer upload = BufferUtils.createIntBuffer(64 * 1024);
 
     @Getter(AccessLevel.PACKAGE)
     private long budget;
@@ -148,10 +154,24 @@ final class LodGpuBuffers implements AutoCloseable {
         return total;
     }
 
-    void draw(List<LodBrickMap> maps, int layers, int width, int height, Runnable draw) {
+    void draw(
+            List<LodBrickMap> maps,
+            int layers,
+            int width,
+            int height,
+            long copyBytes,
+            @Nullable IrisLodPipeline pack,
+            Runnable draw) {
         if (System.nanoTime() < retryAt) return;
+        // Patches can remap additional Iris SSBOs into the same binding space.
+        int count = pack == null ? BINDINGS : Math.max(BINDINGS, pack.getStorageBindings());
+        if (previous.length < count) {
+            previous = new int[count];
+            start = new long[count];
+            length = new long[count];
+        }
         int binding = glGetInteger(GL_SHADER_STORAGE_BUFFER_BINDING);
-        for (int i = 0; i < BINDINGS; i++) {
+        for (int i = 0; i < count; i++) {
             previous[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
             if (previous[i] != 0) {
                 start[i] = glGetInteger64i(GL_SHADER_STORAGE_BUFFER_START, i);
@@ -160,23 +180,28 @@ final class LodGpuBuffers implements AutoCloseable {
         }
         try {
             changed = retryAt != 0;
-            depthBytes = 4L * width * height;
+            depthBytes = copyBytes + (pack == null ? 0 : 12L * width * height);
+            int surfaceBytes = pack == null ? 12 : pack.surfaceBytes();
             reclaim(maps);
-            if (!prepare(maps, layers, width, height)) {
+            if (!prepare(maps, layers, width, height, surfaceBytes)) {
                 // A refused resize leaves the previous storage in place. Allow
                 // the stream to shed pages before retrying, including after a resize.
                 retryAt = System.nanoTime() + 1_000_000_000L;
                 return;
             }
             retryAt = 0;
-            for (int i = 0; i < BINDINGS; i++) glBindBufferBase(TARGET, i, names[i]);
+            // Traversal needs no biome tints. Stage pack water hits in the bottom buffer.
+            for (int i = 0; i < BINDINGS; i++) {
+                int slot = i == TINTS && pack != null ? PREVIOUS_FRAME : i;
+                glBindBufferBase(TARGET, i, names[slot]);
+            }
             draw.run();
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
             int previousFrame = names[PREVIOUS_FRAME];
             names[PREVIOUS_FRAME] = names[CURRENT_FRAME];
             names[CURRENT_FRAME] = previousFrame;
         } finally {
-            for (int i = 0; i < BINDINGS; i++) {
+            for (int i = 0; i < count; i++) {
                 if (previous[i] != 0 && length[i] > 0)
                     glBindBufferRange(TARGET, i, previous[i], start[i], length[i]);
                 else glBindBufferBase(TARGET, i, previous[i]);
@@ -185,19 +210,22 @@ final class LodGpuBuffers implements AutoCloseable {
         }
     }
 
-    void bindHistory() {
+    void bindHistory(boolean restoreTints) {
         // Resolve no longer needs occupancy or the traversal grid. Reuse their bindings.
         glBindBufferBase(TARGET, 4, names[PREVIOUS_FRAME]);
+        if (restoreTints) glBindBufferBase(TARGET, TINTS, names[TINTS]);
         glBindBufferBase(TARGET, 6, names[CURRENT_FRAME]);
     }
 
-    private boolean prepare(List<LodBrickMap> maps, int layers, int width, int height) {
+    private boolean prepare(
+            List<LodBrickMap> maps, int layers, int width, int height, int surfaceBytes) {
         for (int i = 0; i < WORLD_BUFFERS; i++) if (!upload(i, maps)) return false;
-        // One uvec4 hit and one uvec4 water interval per traced pixel.
+        // Two checkerboard planes, or one full plane when the pack owns both histories.
         long rays = (long) Math.ceilDiv(width, 2) * height;
-        long history = 64L + 12L * width * height; // View-projection and three uints/pixel.
+        // The pack can reuse both histories, including an optional atlas UV plane.
+        long history = 64L + (long) surfaceBytes * width * height;
         return reserve(6, LodSectionGrid.BYTES * layers)
-                && reserve(7, 32L * rays)
+                && reserve(7, 16L + 32L * rays)
                 && reserve(PREVIOUS_FRAME, history)
                 && reserve(CURRENT_FRAME, history);
     }
@@ -229,14 +257,27 @@ final class LodGpuBuffers implements AutoCloseable {
         glBindBuffer(TARGET, names[i]);
         for (var map : maps) {
             var data = map.buffers[i];
+            // A warm cache fills long runs of adjacent records. Submit one contiguous
+            // slice at a time, keeping sparse edits on the single-record path.
             for (int slot = data.dirty.nextSetBit(0);
                     slot >= 0;
-                    slot = data.dirty.nextSetBit(slot + 1)) {
-                var row = data.getIfPresent(slot);
-                glBufferSubData(
-                        TARGET,
-                        (data.base + slot * data.stride) * 4L,
-                        row == null ? new int[data.stride] : row);
+                    slot = data.dirty.nextSetBit(slot)) {
+                long offsetBytes = (data.base + slot * data.stride) * 4L;
+                int end =
+                        Math.min(
+                                data.dirty.nextClearBit(slot),
+                                slot + upload.capacity() / data.stride);
+                if (end <= slot + 1) {
+                    var row = data.getIfPresent(slot++);
+                    glBufferSubData(TARGET, offsetBytes, row == null ? new int[data.stride] : row);
+                } else {
+                    upload.clear();
+                    while (slot < end) {
+                        var row = data.getIfPresent(slot++);
+                        upload.put(row == null ? new int[data.stride] : row);
+                    }
+                    glBufferSubData(TARGET, offsetBytes, upload.flip());
+                }
             }
             data.dirty.clear();
         }
@@ -274,7 +315,8 @@ final class LodGpuBuffers implements AutoCloseable {
         for (int j = 0; j < sizes.length; j++) {
             var data = maps.get(j).buffers[i];
             int size = shrink(data) ? data.required() : data.capacity;
-            if (size < data.required()) size = Math.max(1024, (size + size / 4) & ~7);
+            if (size < data.required())
+                size = Math.max(1024, (data.required() + data.required() / 4 + 7) & ~7);
             sizes[j] = (int) Math.clamp((long) size, data.required(), data.required() + spare);
             bytes += sizes[j] * 4L;
         }

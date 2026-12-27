@@ -1,13 +1,11 @@
 package com.altnoir.mementoinabyss.impl.lod.server;
 
-import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
-import com.altnoir.mementoinabyss.impl.lod.LodView;
+import com.altnoir.mementoinabyss.impl.lod.LodPlanner;
 import com.altnoir.mementoinabyss.impl.lod.network.*;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.*;
 import java.util.concurrent.*;
@@ -17,13 +15,10 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
 /** A viewer's section requests for one source dimension. Mutated only by the server thread. */
 final class LodStream {
-    private static final Executor CPU =
-            MiaExecutors.executor(MiaExecutors.Priority.REAL_CHUNK_CAPTURE);
     private static final int MAX_WORK = 1536, MAX_PACKETS = 48;
     private static final int DELIVERY_TICKS = 8;
     private static long nextEpoch;
@@ -38,23 +33,17 @@ final class LodStream {
             reads = new LinkedHashSet<>(),
             coarse = new LinkedHashSet<>();
     private final Set<Task> captured = new HashSet<>();
-    private final LodPlanner planner = new LodPlanner();
+    private final LodPlanner planner;
     private final LinkedHashMap<Long, Batch> checks = new LinkedHashMap<>(),
             sent = new LinkedHashMap<>();
     private final Set<Task> active = new LinkedHashSet<>();
     private final PriorityQueue<Task> retries =
             new PriorityQueue<>(Comparator.comparingLong(t -> t.retryAt));
-    private long nextId, lastReport, plannedAt = Long.MIN_VALUE / 2;
-    private @Nullable Vec3 planned;
-    private int radius, announcedRadius;
-    private @Nullable LodViewPayload plannedView;
+    private long nextId;
+    private int radius;
+    private boolean hasL0Hits;
     private final int[] missing = new int[LodClipmap.LEVELS];
     private final int[] throughput = new int[LodClipmap.LEVELS];
-    private final int[] cursor = new int[LodClipmap.LEVELS];
-    private int unissued, removed, plannedRadius;
-    private LongArrayList admitted = new LongArrayList();
-    private LodPlanner.Plan plan = new LodPlanner.Plan();
-    private @Nullable CompletableFuture<LodPlanner.Plan> planning;
 
     private record Batch(long deadline, List<Task> tasks) {}
 
@@ -84,6 +73,7 @@ final class LodStream {
             ServerPlayer player,
             Consumer<CustomPacketPayload> outbound) {
         this.link = link;
+        planner = new LodPlanner(link);
         this.backend = backend;
         this.player = player;
         this.outbound = outbound;
@@ -92,11 +82,7 @@ final class LodStream {
         batchLimit = local ? Integer.MAX_VALUE : 16;
         // Start with one backend window each for L0 and the coarser levels.
         for (int i = 0; i < throughput.length; i++)
-            throughput[i] = weight(i) * LodBackend.PAGE_WINDOW / 8;
-    }
-
-    private static int weight(int level) {
-        return level == 0 ? 8 : level == 1 ? 2 : 1;
+            throughput[i] = LodPlanner.weight(i) * LodBackend.PAGE_WINDOW / 8;
     }
 
     private static Task take(LinkedHashSet<Task> queue) {
@@ -128,71 +114,31 @@ final class LodStream {
     void plan(long now, int maxRadius, LodViewPayload view) {
         // Decay the recent completion count once per tick, including planning ticks.
         for (int i = 0; i < throughput.length; i++) throughput[i] -= throughput[i] / DELIVERY_TICKS;
-        radius = Math.min(maxRadius, view.radius());
-        var center = player.getEyePosition();
-        if (planning != null && planning.isDone()) {
-            plan = planning.join();
-            planning = null;
-            removed = 0;
-            unissued = plan.ordered().size();
-            for (int i = 1; i < cursor.length; i++) cursor[i] = plan.ends()[i - 1];
-            cursor[0] = 0;
-        } else if (planning == null && removed == plan.removed().size() && now - plannedAt >= 2) {
-            boolean fresh = view.sequence() > lastReport;
-            lastReport = view.sequence();
-            if (planned == null
-                    || plannedView == null
-                    || plannedRadius != radius
-                    || plannedView.projection().detail() != view.projection().detail()
-                    || !plannedView.projection().similar(view.projection())
-                    || planned.distanceToSqr(center) >= 16 * 16) {
-                // A fresh report remains useful in flight. Only a discontinuity
-                // invalidates the last report, and it stays invalid until a new one arrives.
-                if (!fresh && plannedView != null) {
-                    view = plannedView;
-                    if (planned != null
-                            && planned.distanceToSqr(center)
-                                    > LodView.FEEDBACK_RANGE * LodView.FEEDBACK_RANGE)
-                        view =
-                                new LodViewPayload(
-                                        view.sequence(), radius, view.projection(), new long[0]);
+        int requested = Math.min(maxRadius, view.radius());
+        if (radius != requested) {
+            // Open the local cache before the first visibility scan or any per-key probes.
+            radius = requested;
+            outbound.accept(
+                    new LodCachePayload(
+                            link.id().toString(),
+                            backend.world,
+                            epoch,
+                            ++nextId,
+                            radius,
+                            false,
+                            List.of()));
+        }
+        if (planner.update(now, player.getEyePosition(), radius, view)) {
+            // Real chunks outside the capture window now need streaming again.
+            for (var it = captured.iterator(); it.hasNext(); ) {
+                Task task = it.next();
+                if (!captured(task.key)) {
+                    it.remove();
+                    enqueue(task);
                 }
-                requestPlan(now, center, radius, view);
-            } else if (fresh) {
-                var refined = plannedView.refine(view);
-                if (refined != plannedView) requestPlan(now, planned, radius, refined);
             }
         }
-        // The planner owns the admission snapshot until it returns. Already
-        // admitted work keeps running through tick(), even during a long replan.
-        if (planning == null) install();
-    }
-
-    private void requestPlan(long now, Vec3 center, int distance, LodViewPayload view) {
-        for (var it = captured.iterator(); it.hasNext(); ) {
-            Task task = it.next();
-            if (!captured(task.key)) {
-                it.remove();
-                enqueue(task);
-            }
-        }
-        plannedAt = now;
-        plannedRadius = distance;
-        plannedView = view;
-        planned = center;
-        var started = admitted;
-        admitted = new LongArrayList();
-        planning =
-                CompletableFuture.supplyAsync(
-                        () ->
-                                planner.plan(
-                                        center,
-                                        distance,
-                                        link,
-                                        view.projection(),
-                                        view.visibility(),
-                                        started),
-                        CPU);
+        if (!planner.busy()) install();
     }
 
     // Admit a bounded window so movement can replace the unissued tail immediately.
@@ -201,8 +147,10 @@ final class LodStream {
         // Release the very same pages the planner forgot. Client-side distance
         // eviction could otherwise leave a covered server task with no resident page.
         var release = new ArrayList<LodCachePayload.Request>();
-        while (removed < plan.removed().size()) {
-            var task = tasks.remove(plan.removed().getLong(removed++));
+        int removed = 0;
+        while (planner.hasRemoved()) {
+            removed++;
+            var task = tasks.remove(planner.remove());
             if (task != null) {
                 if (!task.covered) missing[task.level]--;
                 dequeue(task);
@@ -218,31 +166,29 @@ final class LodStream {
             if ((removed & 255) == 0 && System.nanoTime() >= deadline) break;
         }
         if (!release.isEmpty()) release(release);
-        if (removed < plan.removed().size() || unissued == 0) return;
+        if (planner.hasRemoved() || planner.remaining() == 0) return;
         // A cache miss takes two round trips: the probe and the data ACK.
         int ping = Math.clamp(player.connection.latency(), 0, 5000);
         int ticks = DELIVERY_TICKS + 2 * Math.ceilDiv(ping, SharedConstants.MILLIS_PER_TICK);
         // Independent, bounded windows. Interleave probes so a never-ending
         // supply of L0 work cannot consume every cache or network slot.
-        while (unissued > 0) {
-            int before = unissued;
-            for (int level = 0; level < cursor.length; level++) {
-                int weight = weight(level);
+        while (planner.remaining() > 0) {
+            int before = planner.remaining();
+            for (int level = 0; level < LodClipmap.LEVELS; level++) {
+                int weight = LodPlanner.weight(level);
                 // Follow recent delivery speed while leaving room to restart an idle level.
                 int window = weight * 2 + throughput[level] * ticks / DELIVERY_TICKS;
                 int room = Math.min(weight * LodBackend.PAGE_WINDOW, window) - missing[level];
                 int count = Math.min(weight, room);
-                for (int i = 0; i < count && cursor[level] < plan.ends()[level]; i++) {
-                    long key = plan.ordered().getLong(cursor[level]++);
+                for (int i = 0; i < count && planner.hasNext(level); i++) {
+                    long key = planner.next(level);
                     var task = new Task(key);
                     tasks.put(key, task);
-                    admitted.add(key);
                     missing[level]++;
-                    unissued--;
                     enqueue(task);
                 }
             }
-            if (before == unissued || System.nanoTime() >= deadline) break;
+            if (before == planner.remaining() || System.nanoTime() >= deadline) break;
         }
     }
 
@@ -342,21 +288,6 @@ final class LodStream {
     }
 
     private void probe(long now) {
-        // A smaller server cap or a radius change within a ring may only remove
-        // keys. Announce it even when there is nothing new to validate or send.
-        if (announcedRadius != radius) {
-            if (probes.isEmpty())
-                outbound.accept(
-                        new LodCachePayload(
-                                link.id().toString(),
-                                backend.world,
-                                epoch,
-                                ++nextId,
-                                radius,
-                                false,
-                                List.of()));
-            announcedRadius = radius;
-        }
         for (int i = 0; i < 4 && checks.size() < 8 && !probes.isEmpty(); i++) {
             long id = ++nextId;
             var batch = new ArrayList<Task>();
@@ -365,7 +296,9 @@ final class LodStream {
                 var task = take(probes);
                 task.ticket = id;
                 batch.add(task);
-                backend.prefetch(task.key);
+                // Overlap the first cold reads with the probe. Once we see native
+                // hits, use digest-only validation for L0. Parents need octant data.
+                if (!hasL0Hits || task.level > 0) backend.prefetch(task.key);
                 requests.add(new LodCachePayload.Request(task.key));
             }
             checks.put(id, new Batch(now + 100, batch));
@@ -394,6 +327,7 @@ final class LodStream {
             task.ticket = 0;
             task.hash = hashes.length == batch.tasks.size() ? hashes[i] : 0;
             task.checked = true;
+            if (task.level == 0 && task.hash != 0) hasL0Hits = true;
             var cached = backend.match(task.key, task.hash);
             task.resident = cached != null;
             if (cached != null) backend.refine(cached, tasks::containsKey);
@@ -430,6 +364,12 @@ final class LodStream {
     }
 
     private boolean start(Task task, boolean allowStart) {
+        if (task.level == 0 && task.hash != 0 && backend.matchesSaved(task.key, task.hash)) {
+            dequeue(task);
+            task.resident = true;
+            cover(task);
+            return true;
+        }
         var work = backend.request(task.key, LodBackend.Mode.STREAM, allowStart);
         if (work == null) return false;
         task.resident = false;
@@ -540,7 +480,7 @@ final class LodStream {
                         probes.size()
                                 + coarse.size()
                                 + reads.size()
-                                + unissued
+                                + planner.remaining()
                                 + checks.values().stream().mapToInt(b -> b.tasks.size()).sum(),
                         active.size() + sent.values().stream().mapToInt(b -> b.tasks.size()).sum(),
                         retries.size(),
@@ -548,7 +488,7 @@ final class LodStream {
     }
 
     void close() {
-        if (planning != null) planning.cancel(false);
+        planner.close();
         // Source work is bounded and shared with other viewers. The detached stream owns no
         // callbacks.
     }

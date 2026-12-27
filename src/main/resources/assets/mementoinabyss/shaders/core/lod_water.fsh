@@ -12,7 +12,7 @@ void main() {
     if ((bottom.z & (WET | COMPLEX)) != WET) return;
 
     float scene;
-    Ray ray = checkerRay(p, scene);
+    Ray ray = traceRay(p, scene);
     uvec4 water = hits[waterIndex(index)];
     Cursor c = unpackHit(water);
     float surfaceDepth = hitDepth(c.t);

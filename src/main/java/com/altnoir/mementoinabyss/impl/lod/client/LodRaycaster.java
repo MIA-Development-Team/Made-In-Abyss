@@ -4,6 +4,9 @@ import static org.lwjgl.opengl.GL43C.GL_SHADER_STORAGE_BARRIER_BIT;
 import static org.lwjgl.opengl.GL43C.glMemoryBarrier;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
+import com.altnoir.mementoinabyss.compat.MiaMods;
+import com.altnoir.mementoinabyss.compat.iris.IrisLodPipeline;
+import com.altnoir.mementoinabyss.compat.iris.IrisRenderCompat;
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.client.LodSectionGrid.Feedback;
@@ -39,7 +42,7 @@ import org.joml.Matrix4fc;
 import org.jspecify.annotations.Nullable;
 import org.lwjgl.system.MemoryStack;
 
-/** Trace alternating pixels, shade fluid intervals, then resolve solids and history at native size. */
+/** Trace and shade LOD surfaces. Iris packs consume exact per-pixel hits and own temporal filtering. */
 public final class LodRaycaster implements AutoCloseable {
     // Local, below, above. See lod_view.glsl for the matching std140 layout.
     static final int MAX_LAYERS = 3;
@@ -61,6 +64,7 @@ public final class LodRaycaster implements AutoCloseable {
         pipeline("complex", "trace")
     };
     private static final RenderPipeline RESOLVE = pipeline("resolve", "resolve");
+    private static final RenderPipeline GBUFFER = pipeline("gbuffer", "gbuffer");
 
     private static RenderPipeline pipeline(String stage, String shader) {
         var builder =
@@ -70,13 +74,13 @@ public final class LodRaycaster implements AutoCloseable {
                         .withFragmentShader(MementoInAbyss.asResource("core/lod_" + shader))
                         .withShaderDefine("LOD_" + stage.toUpperCase(Locale.ROOT))
                         .withSampler("Sampler0")
-                        .withSampler("SceneDepth")
                         .withUniform("Globals", UniformType.UNIFORM_BUFFER)
                         .withUniform("Projection", UniformType.UNIFORM_BUFFER)
                         .withUniform("LodView", UniformType.UNIFORM_BUFFER)
                         .withVertexFormat(DefaultVertexFormat.EMPTY, VertexFormat.Mode.TRIANGLES)
                         .withCull(false);
-        if (!stage.equals("entry") && !stage.equals("interval")) {
+        if (!stage.equals("gbuffer")) builder.withSampler("SceneDepth");
+        if (stage.equals("water") || stage.equals("complex") || stage.equals("resolve")) {
             builder.withSampler("Light0")
                     .withSampler("Light1")
                     .withSampler("Light2")
@@ -107,6 +111,7 @@ public final class LodRaycaster implements AutoCloseable {
         if (unavailableReason == null) {
             for (var pipeline : TRACE) event.registerPipeline(pipeline);
             event.registerPipeline(RESOLVE);
+            if (MiaMods.IRIS.isLoaded()) event.registerPipeline(GBUFFER);
         } else MementoInAbyss.LOGGER.warn("LOD disabled: {}", unavailableReason);
     }
 
@@ -119,6 +124,7 @@ public final class LodRaycaster implements AutoCloseable {
     private int frame;
     private boolean stationary;
     private @Nullable Object modelSet;
+    private @Nullable IrisLodPipeline pack;
     private final GpuBuffer view =
             RenderSystem.getDevice()
                     .createBuffer(
@@ -177,15 +183,25 @@ public final class LodRaycaster implements AutoCloseable {
             return;
         }
         var models = Minecraft.getInstance().getModelManager().getBlockStateModelSet();
+        var currentPack = IrisRenderCompat.lod();
+        if (pack != currentPack) {
+            pack = currentPack;
+            invalidate();
+        }
         if (modelSet != models) {
             modelSet = models;
             grid.close();
             invalidate();
         }
+        int width = pack == null ? target.width : pack.getWidth();
+        int height = pack == null ? target.height : pack.getHeight();
+        boolean subViewport = pack != null && pack.useViewportDims();
+        int copyWidth = subViewport ? width : target.width;
+        int copyHeight = subViewport ? height : target.height;
         var device = RenderSystem.getDevice();
         if (depth == null
-                || depth.getWidth(0) != target.width
-                || depth.getHeight(0) != target.height
+                || depth.getWidth(0) != copyWidth
+                || depth.getHeight(0) != copyHeight
                 || depth.getFormat() != source.getFormat()) {
             invalidate();
             closeDepth();
@@ -194,8 +210,8 @@ public final class LodRaycaster implements AutoCloseable {
                             () -> "LOD opaque depth",
                             GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
                             source.getFormat(),
-                            target.width,
-                            target.height,
+                            copyWidth,
+                            copyHeight,
                             1,
                             1);
             depthView = device.createTextureView(depth);
@@ -203,21 +219,20 @@ public final class LodRaycaster implements AutoCloseable {
         buffers.draw(
                 maps,
                 layers.size(),
-                target.width,
-                target.height,
+                width,
+                height,
+                4L * copyWidth * copyHeight,
+                pack,
                 () -> {
-                    writeView(
-                            layers,
-                            rotation,
-                            camera,
-                            cameraView.pixelScale(),
-                            target.width,
-                            target.height);
+                    writeView(layers, rotation, camera, cameraView.pixelScale(), width, height);
                     var encoder = device.createCommandEncoder();
                     encoder.copyTextureToTexture(
-                            source, depth, 0, 0, 0, 0, 0, target.width, target.height);
-                    draw(target, layers);
-                    grid.sample(cameraView, target.width, target.height, device.isZZeroToOne());
+                            source, depth, 0, 0, 0, 0, 0, copyWidth, copyHeight);
+                    if (pack != null) pack.writeOffset();
+                    draw(target, layers, width, height);
+                    // Iris Program.use inserts the SSBO barrier before its first draw.
+                    if (pack != null) pack.draw(source);
+                    grid.sample(cameraView, width, height, device.isZZeroToOne(), pack != null);
                 });
     }
 
@@ -307,8 +322,15 @@ public final class LodRaycaster implements AutoCloseable {
         int history = frame == 0 ? 0 : rebuild ? 1 : still && stationary ? 3 : 2;
         float jitter = frame == 0 || (still && !stationary) ? 0 : Math.max(0, 1 - 9 * motion);
         int sample = ((frame & 15) >> 1) + 8 * (frame & 1) + 1;
+        float x = halton(sample, 2) * jitter, y = halton(sample, 3) * jitter;
+        if (pack != null) {
+            // No temporal history in the pack pass. Screen.w addresses the optional UV plane.
+            history = pack.isAtlasUv() ? 4 * width * height : 0;
+            x = (float) depth.getWidth(0) / width;
+            y = (float) depth.getHeight(0) / height;
+        }
         writer.putIVec4(width, height, frame & 1, history)
-                .putVec4(halton(sample, 2) * jitter, halton(sample, 3) * jitter, motion, 0)
+                .putVec4(x, y, motion, pack == null ? 0 : pack.hasOffset() ? 2 : 1)
                 .putVec4((float) delta.x, (float) delta.y, (float) delta.z, 0);
 
         if (!sameSources) {
@@ -368,7 +390,7 @@ public final class LodRaycaster implements AutoCloseable {
         return anisotropic;
     }
 
-    private void draw(RenderTarget target, List<Layer> layers) {
+    private void draw(RenderTarget target, List<Layer> layers, int width, int height) {
         var color = target.getColorTextureView();
         var depthAttachment = target.getDepthTextureView();
         if (color == null || depthAttachment == null) return;
@@ -394,15 +416,20 @@ public final class LodRaycaster implements AutoCloseable {
                     "SceneDepth",
                     depthView,
                     RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST));
-            pass.enableScissor(0, 0, Math.ceilDiv(target.width, 2), target.height);
-            for (var pipeline : TRACE) {
-                pass.setPipeline(pipeline);
+            if (pack != null) pass.setViewport(0, 0, width, height);
+            else pass.enableScissor(0, 0, Math.ceilDiv(width, 2), height);
+            // The pack consumes the two intersections directly and owns water shading and TAA.
+            int stages = pack == null ? TRACE.length : 2;
+            for (int i = 0; i < stages; i++) {
+                if (pack == null) pass.setPipeline(TRACE[i]);
+                else pack.setPipeline(pass, TRACE[i]);
                 pass.draw(0, 3);
                 glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
             }
-            pass.disableScissor();
-            buffers.bindHistory();
-            pass.setPipeline(RESOLVE);
+            if (pack == null) pass.disableScissor();
+            buffers.bindHistory(pack != null);
+            if (pack == null) pass.setPipeline(RESOLVE);
+            else pack.setPipeline(pass, GBUFFER);
             pass.draw(0, 3);
         }
     }

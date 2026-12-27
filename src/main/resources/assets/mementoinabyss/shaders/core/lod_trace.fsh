@@ -212,9 +212,15 @@ uint trace(Ray ray, float end, inout Cursor c) {
                     c = hit;
                     return id;
                 }
-                if (hit.t > waterEnd + 0.00025) {
+                // A deferred pack needs the closest visible water boundary and the first
+                // opaque surface behind it, even beyond the vanilla attenuation cutoff.
+                bool keepSurface = false;
 #ifdef LOD_INTERVAL
-                    if (waterEnd >= 0.0) {
+                keepSurface = Sampling.w != 0.0 && waterEnd >= 0.0 && (waterHit.z & 64u) == 0u;
+#endif
+                if (hit.t > waterEnd + 0.00025 && !keepSurface) {
+#ifdef LOD_INTERVAL
+                    if (waterEnd >= 0.0 && Sampling.w == 0.0) {
                         multiple = true;
                         return 0u;
                     }
@@ -225,10 +231,10 @@ uint trace(Ray ray, float end, inout Cursor c) {
                     underwater = hit.t == first || (hit.t == entryT && waterBehind(ray, hit));
                     rememberSurface(ray, hit, cell, id, false);
                 }
-                if (underwater && ray.stepDir.y > 0 && exitT < min(c.t, end))
+                if (!keepSurface && underwater && ray.stepDir.y > 0 && exitT < min(c.t, end))
                     rememberSurface(ray, Cursor(hit.block, exitT, 1), cell, id, true);
                 waterEnd = exitT;
-                if (waterEnd - waterStart > 66.0) return 0u;
+                if (Sampling.w == 0.0 && waterEnd - waterStart > 66.0) return 0u;
             }
             if (bed != 0u) {
                 c = hit;
@@ -265,9 +271,10 @@ void main() {
 #endif
 
     float scene;
-    Ray ray = checkerRay(p, scene);
+    Ray ray = traceRay(p, scene);
     float limit = 1e30;
     if (scene < 1.0) {
+        if (Sampling.w != 0.0) return; // The pack keeps native depth authoritative.
         float ndc = mix(scene * 2.0 - 1.0, scene, Settings.y);
         limit = (ndc * originClip.w - originClip.z) / (dirClip.z - ndc * dirClip.w);
         if (first >= limit) return;
@@ -304,7 +311,7 @@ void main() {
         id = trace(ray, end, c);
         if (id != 0u) break;
 #ifdef LOD_INTERVAL
-        if (multiple || waterEnd - waterStart > 66.0) break;
+        if (multiple || (Sampling.w == 0.0 && waterEnd - waterStart > 66.0)) break;
 #elif defined(LOD_COMPLEX)
         if (front.a >= 0.996 || waterEnd - waterStart > 66.0) break;
 #endif
@@ -317,14 +324,18 @@ void main() {
     hits[index] = hit;
 #elif defined(LOD_INTERVAL)
     // Only rays with separated water intervals or lava need full compositing.
-    if (multiple || (geometryInfo(id) & LAVA) != 0u) {
+    if (multiple || (Sampling.w == 0.0 && (geometryInfo(id) & LAVA) != 0u)) {
         hits[index].z |= COMPLEX;
         return;
     }
     uvec4 hit = id == 0u ? uvec4(0u) : packHit(c, id);
     if (waterEnd >= 0.0) {
         waterHit.z |= packHalf2x16(vec2(0.0, waterEnd - waterStart));
-        hits[waterIndex(index)] = waterHit;
+        if (Sampling.w == 0.0) {
+            hits[waterIndex(index)] = waterHit;
+        } else {
+            for (int i = 0; i < 4; ++i) tintOrWater[4 * index + i] = waterHit[i];
+        }
         hit.z |= WET;
         if (id == 0u) hit.z |= NO_BOTTOM;
     }

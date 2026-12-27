@@ -11,11 +11,17 @@ void main() {
     barrier();
     vec2 uv = (vec2(gl_GlobalInvocationID.xy) + 0.5) / vec2(gl_NumWorkGroups.xy * gl_WorkGroupSize.xy);
     ivec2 p = ivec2(uv * vec2(viewport.xy));
-    int offset = 3 * (p.y * viewport.x + p.x);
-    if ((pixels[offset + 1] & (1u << 26)) != 0u) {
-        float depth = uintBitsToFloat(pixels[offset + 2]);
+    int index = p.y * viewport.x + p.x;
+    float w = 0.0;
+    if (viewport.z == 2) {
+        // G-buffer path stores linear clip W in the nearest surface, zero for a miss.
+        w = uintBitsToFloat(pixels[4 * index + 2]);
+    } else if ((pixels[3 * index + 1] & (1u << 26)) != 0u) {
+        float depth = uintBitsToFloat(pixels[3 * index + 2]);
         float z = viewport.z == 1 ? depth : depth * 2.0 - 1.0;
-        float w = 1.0 / (inverse(clip) * vec4(uv * 2.0 - 1.0, z, 1.0)).w;
+        w = 1.0 / (inverse(clip) * vec4(uv * 2.0 - 1.0, z, 1.0)).w;
+    }
+    if (w > 0.0) {
         // Eight bins per octave using the exponent and top three mantissa bits.
         int bin = clamp((floatBitsToInt(w) >> 20) - (127 + 6) * 8, 0, 63);
         atomicOr(depths[bin >> 5], 1u << (bin & 31));

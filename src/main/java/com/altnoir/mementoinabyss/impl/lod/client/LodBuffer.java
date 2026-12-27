@@ -1,7 +1,7 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
 import it.unimi.dsi.fastutil.ints.IntArrays;
-import it.unimi.dsi.fastutil.objects.Object2IntOpenCustomHashMap;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
@@ -44,15 +44,32 @@ final class LodBuffer {
 
     // Immutable brick and tint rows may be shared across sections. Compare
     // contents, including light, so a hash collision cannot change the result.
-    private final Object2IntOpenCustomHashMap<int[]> shared =
-            new Object2IntOpenCustomHashMap<>(IntArrays.HASH_STRATEGY);
+    // Growing the table must not hash every resident 1.5 KiB brick again in one frame.
+    private record Row(int[] words, int hash) {
+        Row(int[] words) {
+            this(words, Arrays.hashCode(words));
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(@Nullable Object other) {
+            return other instanceof Row row && hash == row.hash && Arrays.equals(words, row.words);
+        }
+    }
+
+    private final Object2IntOpenHashMap<Row> shared = new Object2IntOpenHashMap<>();
     private int[] references = IntArrays.EMPTY_ARRAY;
 
     int intern(int[] row) {
-        int slot = shared.getOrDefault(row, -1);
+        var key = new Row(row);
+        int slot = shared.getOrDefault(key, -1);
         if (slot < 0) {
             slot = allocate(row);
-            shared.put(row, slot);
+            shared.put(key, slot);
             references = IntArrays.grow(references, slot + 1);
         }
         references[slot]++;
@@ -81,7 +98,7 @@ final class LodBuffer {
     void release(int slot) {
         if (slot < references.length && references[slot] > 0) {
             if (--references[slot] != 0) return;
-            shared.removeInt(get(slot));
+            shared.removeInt(new Row(get(slot)));
         }
         // No live descriptor references this row. It will be overwritten before reuse.
         rows.set(slot, null);
@@ -110,7 +127,7 @@ final class LodBuffer {
             if (row == null) continue;
             int dst = hole();
             set(dst, row);
-            shared.put(row, dst);
+            shared.put(new Row(row), dst);
             references[dst] = references[i];
             moved[i - size] = dst;
         }

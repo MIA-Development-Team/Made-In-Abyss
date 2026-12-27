@@ -20,7 +20,8 @@ struct Layer {
     uint light;
 };
 layout(std430, binding = 3) readonly buffer Materials { Layer layers[]; };
-layout(std430, binding = 5) readonly buffer TintGrids { uint colors[]; };
+// Iris interval tracing writes one water hit per pixel here. Shading rebinds the tint grid.
+layout(std430, binding = 5) buffer TintOrWater { uint tintOrWater[]; };
 
 flat in vec3 rayOffset;
 noperspective in vec3 nearVector;
@@ -114,8 +115,8 @@ uint materialAt(Brick brick, int i) {
     return (words[mixedStart(brick.tag) + (i >> 1)] >> ((i & 1) * 16)) & 65535u;
 }
 
-// One half-width plane of hits followed by one of pending water intervals.
-layout(std430, binding = 7) buffer HitBuffer { uvec4 hits[]; };
+// Native TAA uses two half-width planes. Iris gets one hit per output pixel.
+layout(std430, binding = 7) buffer HitBuffer { vec2 packJitter; uvec4 hits[]; };
 const uint HAS_HIT = 1u << 12;
 const uint SHADED = 1u << 28;
 const uint NO_BOTTOM = 1u << 29;
@@ -123,7 +124,7 @@ const uint WET = 1u << 30;
 const uint COMPLEX = 1u << 31;
 
 int rayWidth() {
-    return (Screen.x + 1) >> 1;
+    return Sampling.w == 0.0 ? (Screen.x + 1) >> 1 : Screen.x;
 }
 
 int rayIndex(ivec2 p) {
@@ -146,9 +147,16 @@ ivec2 directPixel(ivec2 p) {
 vec3 rayDx, rayDy;
 float first;
 vec4 originClip, dirClip;
+float sceneDepth(ivec2 pixel) {
+    if (Sampling.w != 0.0) pixel = ivec2((vec2(pixel) + 0.5) * Sampling.xy);
+    return texelFetch(SceneDepth, pixel, 0).r;
+}
+
 Ray cameraRay(float offset, float scene) {
     // The native depth was sampled at the pixel center, without our jitter.
     vec2 jitter = scene < 1.0 ? vec2(0.0) : Sampling.xy;
+    // A pack's raster shift is in NDC. Inverse tracing offsets the ray oppositely.
+    if (Sampling.w != 0.0) jitter = Sampling.w > 1.0 ? -0.5 * vec2(Screen.xy) * packJitter : vec2(0.0);
     vec3 point = nearVector + pixelX * (offset + jitter.x) + pixelY * jitter.y;
     first = length(point);
     rayDx = pixelX / first;
@@ -163,10 +171,11 @@ Ray cameraRay(float offset, float scene) {
     return Ray(dir, 1.0 / mix(dir, vec3(1.0), equal(dir, vec3(0.0))), ivec3(sign(dir)));
 }
 
-Ray checkerRay(ivec2 p, out float scene) {
-    ivec2 pixel = directPixel(p);
-    scene = texelFetch(SceneDepth, pixel, 0).r;
-    return cameraRay(float(pixel.x - 2 * p.x) - 0.5, scene);
+Ray traceRay(ivec2 p, out float scene) {
+    bool checker = Sampling.w == 0.0;
+    ivec2 pixel = checker ? directPixel(p) : p;
+    scene = sceneDepth(pixel);
+    return cameraRay(checker ? float(pixel.x - 2 * p.x) - 0.5 : 0.0, scene);
 }
 
 float hitDepth(float distance) {

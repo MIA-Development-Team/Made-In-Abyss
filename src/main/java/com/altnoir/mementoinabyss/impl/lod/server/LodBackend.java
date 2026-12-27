@@ -113,8 +113,26 @@ final class LodBackend {
     }
 
     void remember(Section section) {
-        summaries.putAndMoveToLast(section.key(), section.contentHash());
+        remember(section.key(), section.contentHash());
+    }
+
+    void remember(long key, long hash) {
+        summaries.putAndMoveToLast(key, hash);
         if (summaries.size() > 250_000) summaries.removeFirstLong();
+    }
+
+    // An unloaded L0 page needs no octant refinement. On a cold backend the
+    // pyramid checks the client's digest before decoding a potentially large blob.
+    boolean matchesSaved(long key, long hash) {
+        if (cache.containsKey(key)
+                || converting.containsKey(key)
+                || level.getChunkSource().getChunkNow(SectionPos.x(key), SectionPos.z(key)) != null)
+            return false;
+        long known = summaries.get(key);
+        if (known == 0) pyramid.missed(key, hash);
+        if (known != hash) return false;
+        hits++;
+        return true;
     }
 
     boolean published(Section page) {

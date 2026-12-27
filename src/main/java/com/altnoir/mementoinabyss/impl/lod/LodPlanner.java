@@ -1,8 +1,7 @@
-package com.altnoir.mementoinabyss.impl.lod.server;
+package com.altnoir.mementoinabyss.impl.lod;
 
-import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
-import com.altnoir.mementoinabyss.impl.lod.LodLink;
-import com.altnoir.mementoinabyss.impl.lod.LodView;
+import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
+import com.altnoir.mementoinabyss.impl.lod.network.LodViewPayload;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.density.HopperAbyssHole;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.density.SharedAbyssWall;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.dimension.MiaDimensions;
@@ -11,17 +10,19 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongArrays;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import java.util.Arrays;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.phys.Vec3;
 import org.jspecify.annotations.Nullable;
 
 /** One serial worker per source. All dimensions use the same eye and depth masks. */
-final class LodPlanner {
+public final class LodPlanner implements AutoCloseable {
     private static final int MAX_PAGES = 131072;
     // A scan describes one view. Reuse up to four views when the GPU has room.
     private static final int MAX_RESIDENT = 4 * MAX_PAGES;
 
-    record Plan(LongArrayList ordered, LongArrayList removed, int[] ends) {
+    private record Plan(LongArrayList ordered, LongArrayList removed, int[] ends) {
         Plan() {
             this(new LongArrayList(), new LongArrayList(), new int[LodClipmap.LEVELS]);
         }
@@ -32,15 +33,122 @@ final class LodPlanner {
     private int previousDetail = 100, previousRadius, capacity = MAX_RESIDENT;
     private @Nullable Vec3 sweepCenter;
 
-    Plan plan(
+    private static final Executor CPU =
+            MiaExecutors.executor(MiaExecutors.Priority.REAL_CHUNK_CAPTURE);
+    private final LodLink link;
+    private long lastReport, plannedAt = Long.MIN_VALUE / 2;
+    private @Nullable Vec3 planned;
+    private @Nullable LodViewPayload plannedView;
+    private final int[] cursor = new int[LodClipmap.LEVELS];
+    private int unissued, removed, plannedRadius;
+    private LongArrayList admitted = new LongArrayList();
+    private Plan plan = new Plan();
+    private @Nullable CompletableFuture<Plan> planning;
+
+    public LodPlanner(LodLink link) {
+        this.link = link;
+    }
+
+    // Each consumer admits at its own pace. Hand only admitted keys to the next
+    // scan so a moving camera can replace the rest of the list without holes.
+    public boolean update(long now, Vec3 center, int radius, LodViewPayload view) {
+        if (planning != null && planning.isDone()) {
+            plan = planning.join();
+            planning = null;
+            removed = 0;
+            unissued = plan.ordered().size();
+            for (int i = 1; i < cursor.length; i++) cursor[i] = plan.ends()[i - 1];
+            cursor[0] = 0;
+        } else if (planning == null && !hasRemoved() && now - plannedAt >= 2) {
+            boolean fresh = view.sequence() > lastReport;
+            lastReport = view.sequence();
+            if (planned == null
+                    || plannedView == null
+                    || plannedRadius != radius
+                    || plannedView.projection().detail() != view.projection().detail()
+                    || !plannedView.projection().similar(view.projection())
+                    || planned.distanceToSqr(center) >= 16 * 16) {
+                // A fresh report remains useful in flight. Only a discontinuity
+                // invalidates the last report, and it stays invalid until a new one arrives.
+                if (!fresh && plannedView != null) {
+                    view = plannedView;
+                    if (planned != null
+                            && planned.distanceToSqr(center)
+                                    > LodView.FEEDBACK_RANGE * LodView.FEEDBACK_RANGE)
+                        view =
+                                new LodViewPayload(
+                                        view.sequence(), radius, view.projection(), new long[0]);
+                }
+                start(now, center, radius, view);
+                return true;
+            } else if (fresh) {
+                var refined = plannedView.refine(view);
+                if (refined != plannedView) {
+                    start(now, planned, radius, refined);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void start(long now, Vec3 center, int distance, LodViewPayload view) {
+        plannedAt = now;
+        plannedRadius = distance;
+        plannedView = view;
+        planned = center;
+        var started = admitted;
+        admitted = new LongArrayList();
+        planning =
+                CompletableFuture.supplyAsync(
+                        () -> plan(center, distance, view.projection(), view.visibility(), started),
+                        CPU);
+    }
+
+    public boolean busy() {
+        return planning != null;
+    }
+
+    public boolean hasRemoved() {
+        return removed < plan.removed().size();
+    }
+
+    public long remove() {
+        return plan.removed().getLong(removed++);
+    }
+
+    public int remaining() {
+        return unissued;
+    }
+
+    public static int weight(int level) {
+        return level == 0 ? 8 : level == 1 ? 2 : 1;
+    }
+
+    public boolean hasNext(int level) {
+        return cursor[level] < plan.ends()[level];
+    }
+
+    public long next(int level) {
+        long key = plan.ordered().getLong(cursor[level]++);
+        admitted.add(key);
+        unissued--;
+        return key;
+    }
+
+    @Override
+    public void close() {
+        if (planning != null) planning.cancel(false);
+    }
+
+    private Plan plan(
             Vec3 eye,
             int radius,
-            LodLink link,
             LodView.Projection projection,
             long[] visibility,
             LongArrayList admitted) {
         for (int i = 0; i < admitted.size(); i++) subscribed.add(admitted.getLong(i));
-        var scan = new Scan(eye, radius, link, projection, visibility);
+        var scan = new Scan(eye, radius, projection, visibility);
         // Bound CPU work even for a pathological projection or all-ones depth report.
         // Retry the whole view at a coarser error, never truncate it at one edge.
         while (!scan.run()) scan.depth *= .5;
@@ -91,7 +199,7 @@ final class LodPlanner {
         private double depth;
         private int nodes, touched;
 
-        Scan(Vec3 eye, int radius, LodLink link, LodView.Projection view, long[] visibility) {
+        Scan(Vec3 eye, int radius, LodView.Projection view, long[] visibility) {
             this.radius = radius;
             this.view = view;
             this.visibility = visibility;
