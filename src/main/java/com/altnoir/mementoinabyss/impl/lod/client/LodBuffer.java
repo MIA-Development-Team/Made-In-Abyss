@@ -2,11 +2,12 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 
 import it.unimi.dsi.fastutil.ints.IntArrays;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenCustomHashMap;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Objects;
+import java.util.function.Predicate;
 import org.jspecify.annotations.Nullable;
 
 /** Fixed-width std430 records. The render thread uploads only records touched since the last draw. */
@@ -16,7 +17,8 @@ final class LodBuffer {
     int base, capacity;
     final BitSet dirty = new BitSet();
     private final ArrayList<int @Nullable []> rows;
-    private final ArrayDeque<Integer> free = new ArrayDeque<>();
+    private final BitSet free = new BitSet();
+    private int firstFree, used;
 
     LodBuffer(int stride) {
         this(stride, 0);
@@ -24,6 +26,7 @@ final class LodBuffer {
 
     LodBuffer(int stride, int capacity) {
         this.stride = stride;
+        used = capacity;
         rows = new ArrayList<>(Collections.nCopies(capacity, null));
     }
 
@@ -36,7 +39,7 @@ final class LodBuffer {
     }
 
     int live() {
-        return rows.size() - free.size();
+        return used;
     }
 
     // Immutable brick and tint rows may be shared across sections. Compare
@@ -60,9 +63,17 @@ final class LodBuffer {
         return allocate(new int[stride]);
     }
 
-    private int allocate(int[] row) {
-        int slot = free.isEmpty() ? rows.size() : free.pop();
+    private int hole() {
+        int slot = free.nextSetBit(firstFree);
+        free.clear(slot);
+        firstFree = slot + 1;
+        return slot;
+    }
+
+    int allocate(int[] row) {
+        int slot = used == rows.size() ? rows.size() : hole();
         if (slot == rows.size()) rows.add(null);
+        used++;
         set(slot, row);
         return slot;
     }
@@ -75,7 +86,45 @@ final class LodBuffer {
         // No live descriptor references this row. It will be overwritten before reuse.
         rows.set(slot, null);
         dirty.clear(slot);
-        free.push(slot);
+        free.set(slot);
+        firstFree = Math.min(firstFree, slot);
+        used--;
+        if (slot == rows.size() - 1) trim(free.previousClearBit(slot) + 1);
+    }
+
+    private void trim(int size) {
+        int end = rows.size();
+        dirty.clear(size, end);
+        free.clear(size, end);
+        firstFree = Math.min(firstFree, size);
+        rows.subList(size, end).clear();
+    }
+
+    // Fill the lowest holes first. Only a small tail needs to move in a frame.
+    // The mapping starts at the new end of the array.
+    int[] compact(int count) {
+        int size = Math.max(used, rows.size() - count);
+        int[] moved = new int[rows.size() - size];
+        for (int i = size; i < rows.size(); i++) {
+            int[] row = rows.get(i);
+            if (row == null) continue;
+            int dst = hole();
+            set(dst, row);
+            shared.put(row, dst);
+            references[dst] = references[i];
+            moved[i - size] = dst;
+        }
+        Arrays.fill(references, size, rows.size(), 0);
+        trim(size);
+        return moved;
+    }
+
+    void remap(Predicate<int[]> update) {
+        for (int i = 0; i < rows.size(); i++) {
+            if (i < references.length && references[i] > 0) continue;
+            int[] row = rows.get(i);
+            if (row != null && update.test(row)) dirty.set(i);
+        }
     }
 
     void set(int slot, int @Nullable [] row) {

@@ -2,14 +2,15 @@ package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
-import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
 import com.altnoir.mementoinabyss.impl.lod.LodLightLayers;
 import com.altnoir.mementoinabyss.impl.lod.LodLink;
 import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload;
 import com.altnoir.mementoinabyss.impl.lod.network.LodCachePayload;
 import com.altnoir.mementoinabyss.impl.lod.network.LodControlPayload;
+import com.altnoir.mementoinabyss.impl.lod.network.LodViewPayload;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -25,10 +26,10 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 import org.joml.Matrix4f;
-import org.joml.Vector4f;
 import org.jspecify.annotations.Nullable;
 
 /** Ownership follows the source dimension. Link IDs only route packets for the current viewer. */
@@ -42,7 +43,10 @@ public final class LodRenderer {
     private static boolean failed;
     private static @Nullable LodRaycaster raycaster;
     private static long submitNanos;
-    private static int budgetBase = LodClipmap.BASE, budgetCooldown;
+    private static int detail = 100, quietTicks;
+    private static long tick, sequence, reportedAt;
+    private static @Nullable LodViewPayload reported;
+    private static @Nullable LodView lastView;
     private static final List<LodBrickMap> MAPS = new ArrayList<>(LodRaycaster.MAX_LAYERS);
     private static final List<LodRaycaster.Layer> LAYERS = new ArrayList<>(LodRaycaster.MAX_LAYERS);
 
@@ -83,6 +87,8 @@ public final class LodRenderer {
         boolean adjacent = LodLink.activeAt(level, player.getX(), player.getZ());
         if (viewer != level || connected != adjacent) {
             boolean changedLevel = viewer != level;
+            if (changedLevel && raycaster != null) raycaster.invalidate();
+            reported = null;
             viewer = level;
             connected = adjacent;
             links = LodLink.views(level, connected);
@@ -199,15 +205,30 @@ public final class LodRenderer {
         boolean enabled = synchronize(client);
         if (crossing != null && crossing.connection.hasClientLoaded()) crossing = null;
         if (enabled) {
-            if (budgetCooldown > 0) budgetCooldown--;
-            else if (raycaster != null && cameraView != null && raycaster.underPressure(MAPS)) {
-                budgetBase = Math.max(LodClipmap.MIN_BASE, cameraView.base() - 64);
-                budgetCooldown = 30;
-            }
+            tick++;
+            if (raycaster != null) updateDetail(raycaster.pressure(MAPS));
             for (var context : SOURCES.values()) context.clientTick(client, world);
         }
         if (client.getConnection() == null) reportedServerEnabled = null;
         else reportEnabled(enabled);
+    }
+
+    private static void updateDetail(double load) {
+        if (quietTicks < 0) {
+            quietTicks++;
+        } else if (load > 1) {
+            // Drain released pages first. A burst of retirements during travel
+            // should not lower the quality of the entire active view.
+            boolean draining =
+                    SOURCES.values().stream().anyMatch(LodRenderContext::hasPendingReleases);
+            if (!draining) detail = Math.max(1, (int) (detail * .80));
+            quietTicks = draining ? -1 : -30;
+        } else if (detail < 100 && load < .65) {
+            if (++quietTicks >= 40) {
+                detail = Math.min(100, detail + 10);
+                quietTicks = 0;
+            }
+        } else quietTicks = 0;
     }
 
     static void reportEnabled(boolean enabled) {
@@ -217,47 +238,102 @@ public final class LodRenderer {
         }
     }
 
+    static long budgetBytes() {
+        return raycaster == null ? 0 : raycaster.budgetBytes();
+    }
+
+    static boolean overBudget() {
+        return quietTicks < 0 || (raycaster != null && raycaster.overBudget());
+    }
+
+    static boolean full() {
+        if (raycaster == null) return false;
+        long bricks = 0, directory = 0, tints = 0;
+        for (var context : SOURCES.values()) {
+            var map = context.getBricks();
+            if (map == null) continue;
+            bricks += (long) map.mixed.live() * map.mixed.stride;
+            directory += (long) map.directory.live() * map.directory.stride;
+            tints += (long) map.tints.live() * map.tints.stride;
+        }
+        return raycaster.full(4L * Math.max(bricks, Math.max(directory, tints)));
+    }
+
+    private static void reportView(LodView view) {
+        if (reported != null && tick - reportedAt < 2) return;
+        int radius = requestedRadius();
+        var sample = raycaster == null ? null : raycaster.visibility();
+        long[] visible = null;
+        // The GPU reports the previous frame. Keep its camera rows with its
+        // depth bands, even when the player has already turned away.
+        if (sample != null
+                && sample.view().projection().detail() == detail
+                && sample.view().within(view, LodView.FEEDBACK_RANGE)) {
+            view = sample.view();
+            visible = sample.bands();
+        }
+        if (reported != null && lastView != null) {
+            boolean sameView = view.near(lastView, 32);
+            // A turn can get here before the asynchronous depth sample. Wait for the
+            // matching mask instead of sending a discovery-only view on every turn.
+            if (radius == reported.radius()
+                    && detail == reported.projection().detail()
+                    && tick - reportedAt < 20
+                    && (visible == null
+                            || (sameView && Arrays.equals(visible, reported.visibility())))) return;
+            if (visible == null && sameView) visible = reported.visibility();
+        }
+        if (visible == null) visible = new long[0];
+        reportEnabled(true);
+        reported = new LodViewPayload(++sequence, radius, view.projection(), visible);
+        ClientPacketDistributor.sendToServer(reported);
+        reportedAt = tick;
+        lastView = view;
+    }
+
     public static void render(RenderLevelStageEvent.AfterOpaqueBlocks event) {
         var client = Minecraft.getInstance();
         if (!synchronize(client)) return;
         var camera = event.getLevelRenderState().cameraRenderState;
         Matrix4f clip = new Matrix4f(camera.projectionMatrix).mul(camera.viewRotationMatrix);
-        var planes = new ArrayList<LodView.Plane>(4);
         try {
-            for (int plane :
-                    new int[] {
-                        Matrix4f.PLANE_NX, Matrix4f.PLANE_PX, Matrix4f.PLANE_NY, Matrix4f.PLANE_PY
-                    }) {
-                Vector4f value = clip.frustumPlane(plane, new Vector4f());
-                planes.add(new LodView.Plane(value.x, value.y, value.z, value.w));
-            }
             var target = client.getMainRenderTarget();
             double scale =
                     .5
                             * Math.max(
                                     Math.abs(camera.projectionMatrix.m00()) * target.width,
                                     Math.abs(camera.projectionMatrix.m11()) * target.height);
-            cameraView =
-                    new LodView(
-                            camera.pos.x, camera.pos.y, camera.pos.z, scale, budgetBase, planes);
+            var projection =
+                    new LodView.Projection(
+                            new Vec3(clip.m00(), clip.m10(), clip.m20()),
+                            new Vec3(clip.m01(), clip.m11(), clip.m21()),
+                            new Vec3(clip.m03(), clip.m13(), clip.m23()),
+                            (float) scale,
+                            detail);
+            cameraView = new LodView(camera.pos.x, camera.pos.y, camera.pos.z, projection);
         } catch (IllegalArgumentException invalidProjection) {
+            if (raycaster != null) raycaster.invalidate();
             return;
         }
         submitNanos = 0;
         MAPS.clear();
         LAYERS.clear();
         try {
+            reportView(cameraView);
             for (var context : SOURCES.values()) {
                 var layer = context.prepare(camera.pos, cameraView, clip);
                 var map = context.getBricks();
                 if (map != null) MAPS.add(map);
                 if (layer != null) LAYERS.add(layer);
             }
-            if (LAYERS.isEmpty()) return;
+            if (LAYERS.isEmpty()) {
+                if (raycaster != null) raycaster.invalidate();
+                return;
+            }
             long start = System.nanoTime();
             LAYERS.sort(Comparator.comparingInt(LodRaycaster.Layer::minY));
             if (raycaster == null) raycaster = new LodRaycaster();
-            raycaster.render(MAPS, LAYERS, event.getModelViewMatrix(), camera.pos);
+            raycaster.render(MAPS, LAYERS, event.getModelViewMatrix(), camera.pos, cameraView);
             submitNanos = System.nanoTime() - start;
         } catch (IllegalStateException failure) {
             MementoInAbyss.LOGGER.error("Disabling LOD", failure);
@@ -278,8 +354,10 @@ public final class LodRenderer {
         crossing = null;
         local = null;
         cameraView = null;
-        budgetBase = LodClipmap.BASE;
-        budgetCooldown = 0;
+        detail = 100;
+        quietTicks = 0;
+        reported = null;
+        lastView = null;
         viewer = null;
         links = List.of();
     }

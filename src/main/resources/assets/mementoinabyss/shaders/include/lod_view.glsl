@@ -9,4 +9,7 @@ layout(std140) uniform LodView {
     ivec4 Camera;      // Aligned origin chunk XZ, directory side, visible sources.
     vec4 Settings;     // Target voxel edge in pixels, clip-space Z in [0,1], ambient occlusion, biome blend radius.
     LodSource Sources[3]; // Bottom to top, disjoint vertical intervals.
+    ivec4 Screen;     // Width, height, checkerboard phase, history state.
+    vec4 Sampling;    // Subpixel XY jitter, motion in pixels, reserved.
+    vec4 EyeDelta;    // Current camera relative to the previous camera.
 };

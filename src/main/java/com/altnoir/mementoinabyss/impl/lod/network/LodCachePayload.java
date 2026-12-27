@@ -13,9 +13,15 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
-/** A server-selected list of sections. An empty list announces a radius without a reply. */
+/** A server-selected list of cache probes or releases. Only nonempty probes need a reply. */
 public record LodCachePayload(
-        String linkId, UUID world, long epoch, long id, int radius, List<Request> requests)
+        String linkId,
+        UUID world,
+        long epoch,
+        long id,
+        int radius,
+        boolean release,
+        List<Request> requests)
         implements CustomPacketPayload {
     public static final Type<LodCachePayload> TYPE =
             new Type<>(MementoInAbyss.asResource("lod_cache"));
@@ -44,6 +50,7 @@ public record LodCachePayload(
         buf.writeLong(epoch);
         buf.writeLong(id);
         buf.writeVarInt(radius);
+        buf.writeBoolean(release);
         buf.writeVarInt(requests.size());
         for (var request : requests) {
             buf.writeLong(request.key);
@@ -54,7 +61,9 @@ public record LodCachePayload(
         String link = buf.readUtf(256);
         UUID world = buf.readUUID();
         long epoch = buf.readLong(), id = buf.readLong();
-        int radius = buf.readVarInt(), count = buf.readVarInt();
+        int radius = buf.readVarInt();
+        boolean release = buf.readBoolean();
+        int count = buf.readVarInt();
         if (epoch <= 0
                 || id <= 0
                 || radius < 1
@@ -66,7 +75,7 @@ public record LodCachePayload(
         for (int i = 0; i < count; i++) {
             requests.add(new Request(buf.readLong()));
         }
-        return new LodCachePayload(link, world, epoch, id, radius, requests);
+        return new LodCachePayload(link, world, epoch, id, radius, release, requests);
     }
 
     @Override

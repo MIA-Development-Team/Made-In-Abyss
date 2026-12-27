@@ -8,35 +8,15 @@ public final class LodClipmap {
     public static final int MAX_CHUNKS = 2048;
     public static final int MAX_RADIUS = MAX_CHUNKS * 16;
     public static final int LEVELS = 8;
-    public static final int SIDE = 120;
-    public static final int BASE = 512;
-    public static final int MIN_BASE = 192;
     private static final int SHIFT = 12;
 
     private LodClipmap() {}
 
-    public static int levels(int radius, int base) {
+    public static int levels(int radius, int discovery) {
         int levels = 1;
         // Include a parent even at the outer transition when it overlaps the view limit.
-        while (levels < LEVELS && radius > (base * 3 / 4) << (levels - 1)) levels++;
+        while (levels < LEVELS && radius > (discovery * 3 / 4) << (levels - 1)) levels++;
         return levels;
-    }
-
-    // The Y range never wraps. Sum ceil(count / 2^i) for all preceding levels.
-    public static int rows(int count, int level) {
-        int n = count - 1;
-        return level + 2 * (n - (n >> level)) - Integer.bitCount(n & ((1 << level) - 1));
-    }
-
-    public static int slots(int count) {
-        return SIDE * SIDE * rows(count, LEVELS);
-    }
-
-    public static int reach(int radius, int base, int level) {
-        // This is a residency budget only. Leave room for oblique pixels, whose
-        // forward depth can be substantially smaller than their distance to the eye.
-        int extent = Math.min(BASE, base + base / 4);
-        return level == LEVELS - 1 ? radius : Math.min(radius, extent << level);
     }
 
     public static int span(int level) {
@@ -62,10 +42,5 @@ public final class LodClipmap {
                 y(key, minSection) >> 1,
                 SectionPos.z(key) >> 1,
                 minSection);
-    }
-
-    public static int slot(int count, int level, int x, int y, int z) {
-        return ((rows(count, level) + y) * SIDE + Math.floorMod(z, SIDE)) * SIDE
-                + Math.floorMod(x, SIDE);
     }
 }

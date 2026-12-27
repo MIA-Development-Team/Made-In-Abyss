@@ -108,6 +108,8 @@ public final class LodServer {
         final ServerLevel level;
         final Map<String, LodStream> streams = new LinkedHashMap<>();
         boolean connected;
+        @Nullable LodViewPayload view;
+        long lastView;
 
         Viewer(ServerPlayer player) {
             this.player = player;
@@ -208,17 +210,11 @@ public final class LodServer {
                 continue;
             }
             viewer.updateLinks();
-            if (viewer.streams.isEmpty()) continue;
-            // Only this viewer's active dimensions share the coverage barrier.
-            int first = ready.size(), stage = LodClipmap.LEVELS;
+            if (viewer.streams.isEmpty() || viewer.view == null || tick - viewer.lastView > 40)
+                continue;
             for (var stream : viewer.streams.values()) {
-                if (!stream.hasView(tick)) continue;
-                stage = Math.min(stage, stream.plan(tick, radius));
+                stream.plan(tick, radius, viewer.view);
                 ready.add(stream);
-            }
-            for (int i = first; i < ready.size(); i++) {
-                var stream = ready.get(i);
-                stream.stage = stage;
             }
         }
 
@@ -362,8 +358,9 @@ public final class LodServer {
             viewers.put(player.getUUID(), viewer);
         }
         viewer.updateLinks();
-        var stream = viewer.streams.get(payload.linkId());
-        if (stream != null) stream.view(payload, tick);
+        if (viewer.view != null && viewer.view.sequence() >= payload.sequence()) return;
+        viewer.view = payload;
+        viewer.lastView = tick;
     }
 
     public static void receiveCache(ServerPlayer player, LodCachePayload.Reply reply) {

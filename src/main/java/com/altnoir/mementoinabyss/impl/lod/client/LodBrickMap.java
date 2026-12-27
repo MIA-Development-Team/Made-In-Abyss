@@ -1,9 +1,12 @@
 package com.altnoir.mementoinabyss.impl.lod.client;
 
 import com.altnoir.mementoinabyss.impl.lod.LodClipmap;
+import com.altnoir.mementoinabyss.impl.lod.LodFluid;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.util.function.LongConsumer;
 import java.util.function.LongPredicate;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -17,27 +20,32 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.world.level.ChunkPos;
 
-/** Each toroidal slot is stamped with its full 3D coordinate. A nonzero pointer
- * identifies a resident section, including known air. */
+/** Each level has a sparse two-step directory. One stamped 8x8 tile points
+ * to the stacks for its resident sections, including known air. */
 final class LodBrickMap {
-    static final int BRICK_WORDS = 384;
+    private static final int MASK_START = 256 + 128; // Material IDs, then packed light.
+    static final int BRICK_WORDS = MASK_START + 4; // 2³ and 4³ masks, aligned to 16 bytes.
     private static final int OCCUPANCY_SHIFT = 23;
     private static final int UNIFORM_MATERIAL = 1 << (OCCUPANCY_SHIFT - 1);
     private static final int SLOT_MASK = UNIFORM_MATERIAL - 1;
-    private static final int GROUPS = LodClipmap.SIDE / 4;
+    // A level spans 640 * 8 = 5120 chunks, wider than the maximum view diameter.
+    // The first table is packed from coarse to fine, with a quarter as many entries per level.
+    static final int SIDE = 640;
+    static final int DIRECTORY_WORDS = 4 * (4 * SIDE * SIDE / 3);
+    private static final int GROUPS = 32;
     final LodBuffer directory;
     // Eight brick tags, 4³ biome colours and an optional pair of boundary light planes.
     final LodBuffer stacks = new LodBuffer(10);
     final LodBuffer mixed = new LodBuffer(BRICK_WORDS);
     private static final int GROUP_COUNT = LodClipmap.LEVELS * GROUPS * GROUPS * GROUPS;
-    // The native window can be wider than the entire finest clipmap. Keep
-    // coverage separate so a coarse parent cannot cover a missing native child.
+    // Keep native coverage separate so a coarse parent cannot cover a missing native child.
     final LodBuffer masks;
     final LodBuffer tints = new LodBuffer(64 * 4);
     final LodBuffer materials;
     final LodBuffer[] buffers;
     private final int sectionCount, minSection;
     private final Long2LongOpenHashMap hashes = new Long2LongOpenHashMap();
+    private final Long2IntOpenHashMap air = new Long2IntOpenHashMap();
     private final LongOpenHashSet covered = new LongOpenHashSet();
 
     @Getter(AccessLevel.PACKAGE)
@@ -46,7 +54,8 @@ final class LodBrickMap {
     LodBrickMap(int minSection, int height, LodBuffer materials) {
         this.minSection = minSection;
         sectionCount = height / 16;
-        directory = new LodBuffer(4, LodClipmap.slots(sectionCount));
+        int stride = 64 * sectionCount;
+        directory = new LodBuffer(stride, Math.ceilDiv(DIRECTORY_WORDS, stride));
         masks = new LodBuffer(2, GROUP_COUNT + 32 * 32 * Math.ceilDiv(sectionCount, 4));
         this.materials = materials;
         buffers = new LodBuffer[] {directory, stacks, mixed, materials, masks, tints};
@@ -69,17 +78,18 @@ final class LodBrickMap {
         if (hashes.get(key) == section.contentHash()) return;
         int level = LodClipmap.level(key);
         int x = SectionPos.x(key), y = LodClipmap.y(key, minSection), z = SectionPos.z(key);
-        int index = LodClipmap.slot(sectionCount, level, x, y, z);
-        var entry = directory.getIfPresent(index);
-        if (entry != null) remove(index, level, entry);
+        remove(key);
         int[] stack = new int[stacks.stride];
         int[] palette = section.palette();
         int[] ids = new int[palette.length];
-        for (int i = 0; i < palette.length; i++)
+        boolean hasFluid = false;
+        for (int i = 0; i < palette.length; i++) {
             if (palette[i] != 0) ids[i] = resolver.id(palette[i]);
+            hasFluid |= LodFluid.kind(palette[i]) != 0;
+        }
         for (int i = 0; i < 8; i++) {
             int origin = 8 * ((i & 1) + 16 * ((i >> 1 & 1) + 16 * (i >> 2)));
-            stack[i] = brick(section, ids, origin);
+            stack[i] = brick(section, ids, origin, hasFluid);
         }
         if (ids.length != 1 || ids[0] != 0) {
             int[] grid = new int[tints.stride];
@@ -96,13 +106,63 @@ final class LodBrickMap {
             if (y == sectionCount - 1) writePlane(plane, 64, section, cursor);
             stack[9] = mixed.intern(plane) + 1;
         }
-        // Retain one stack for identical air, solid and repeated brick layouts.
-        int slot = stacks.intern(stack);
+        // Only immutable stacks can be interned. Pointers into the mixed
+        // pool may move when the GPU budget shrinks.
+        boolean mutable = stack[9] != 0;
+        for (int i = 0; i < 8; i++) mutable |= stack[i] < 0;
+        int slot = mutable ? stacks.allocate(stack) : stacks.intern(stack);
         int pointer = slot * stacks.stride + 1;
-        directory.set(index, new int[] {x, y, z, pointer});
+        pointer(level, x, y, z, pointer);
         hashes.put(key, section.contentHash());
         if (level != 0) coarseCount++;
-        mask(level, x, y, z, stack[8] == 0);
+        if (stack[8] == 0) air(level, x, y, z, 1);
+    }
+
+    // The directory shares a single SSBO between the fixed tile headers and
+    // lazily allocated Y columns. Return the previous stack when removing a page.
+    private int pointer(int level, int x, int y, int z, int value) {
+        int side = SIDE >> level;
+        int tx = x >> 3, tz = z >> 3;
+        int word = 4 * (side * side / 3 + Math.floorMod(tz, side) * side + Math.floorMod(tx, side));
+        int row = word / directory.stride, i = word % directory.stride;
+        int[] header = directory.getIfPresent(row);
+        if (header == null) {
+            header = new int[directory.stride];
+            directory.set(row, header);
+        }
+        if (header[i + 1] != 0 && (header[i] != tx || header[i + 2] != tz)) {
+            // Only a long teleport can wrap a still-retiring tile.
+            int[] old = directory.get(header[i + 3] * 4 / directory.stride);
+            for (int j = 0; j < old.length; j++) {
+                if (old[j] != 0)
+                    remove(
+                            LodClipmap.key(
+                                    level,
+                                    header[i] * 8 + (j & 7),
+                                    j >> 6,
+                                    header[i + 2] * 8 + ((j >> 3) & 7),
+                                    minSection));
+            }
+        }
+        if (header[i + 1] == 0) {
+            header[i] = tx;
+            header[i + 2] = tz;
+            header[i + 3] = directory.allocate() * (directory.stride / 4);
+            directory.dirty.set(row);
+        }
+        int tile = header[i + 3] * 4 / directory.stride;
+        int[] pointers = directory.get(tile);
+        int index = (y << 6) + ((z & 7) << 3) + (x & 7);
+        int old = pointers[index];
+        pointers[index] = value;
+        directory.dirty.set(tile);
+        if (value != 0) header[i + 1]++;
+        else if (--header[i + 1] == 0) {
+            directory.release(tile);
+            header[i + 3] = 0;
+            directory.dirty.set(row);
+        }
+        return old;
     }
 
     private static void fillTints(
@@ -125,14 +185,20 @@ final class LodBrickMap {
         }
     }
 
-    // Only confirmed air is skippable. A hole may still have a parent.
-    private void mask(int level, int x, int y, int z, boolean skip) {
+    // Only an exact, fully resident 4³ group of air can be skipped. Partial
+    // groups that wrap onto the same toroidal slot must never combine.
+    private void air(int level, int x, int y, int z, int delta) {
+        x >>= 2;
+        y >>= 2;
+        z >>= 2;
+        long key = LodClipmap.key(level, x, y, z, 0);
+        int old = air.addTo(key, delta);
+        if (old + delta == 0) air.remove(key);
+        if (old != 64 && old + delta != 64) return;
         int group =
-                ((level * GROUPS + Math.floorMod(y >> 2, GROUPS)) * GROUPS
-                                        + Math.floorMod(z >> 2, GROUPS))
-                                * GROUPS
-                        + Math.floorMod(x >> 2, GROUPS);
-        setBit(group, x, y, z, skip);
+                ((level * GROUPS + y % GROUPS) * GROUPS + Math.floorMod(z, GROUPS)) * GROUPS
+                        + Math.floorMod(x, GROUPS);
+        masks.set(group, delta > 0 ? new int[] {x + 480000, (z + 480000) | (y << 20)} : null);
     }
 
     private void setBit(int group, int x, int y, int z, boolean skip) {
@@ -157,7 +223,7 @@ final class LodBrickMap {
         }
     }
 
-    private int brick(Section section, int[] ids, int origin) {
+    private int brick(Section section, int[] ids, int origin, boolean hasFluid) {
         int first = ids[section.index(origin)] | section.light(origin) << 16;
         if (ids.length == 1 && section.uniformLight()) return first;
         int[] data = null;
@@ -180,9 +246,28 @@ final class LodBrickMap {
                 }
             }
         if (data == null) return first;
+        if (hasFluid && uniform == 0) markUniformCells(data);
         int slot = mixed.intern(data);
         if (slot > SLOT_MASK) throw new IllegalStateException("LOD brick pool exhausted");
         return Integer.MIN_VALUE | (mask << OCCUPANCY_SHIFT) | uniform | slot;
+    }
+
+    // The index packs Y, Z and X as three bits each. Clear the low bits on each
+    // axis to compare with the first material of the sub-brick, ignoring light.
+    private static void markUniformCells(int[] data) {
+        long pairs = -1L;
+        int octants = 255;
+        for (int i = 0; i < 512; i++) {
+            int x = i & 7, z = i >> 3 & 7, y = i >> 6;
+            int id = data[i >> 1] >>> ((i & 1) * 16) & 65535;
+            if (id != (data[(i & 0b110_110_110) >> 1] & 65535))
+                pairs &= ~(1L << ((x >> 1) + (z >> 1) * 4 + (y >> 1) * 16));
+            if (id != (data[(i & 0b100_100_100) >> 1] & 65535))
+                octants &= ~(1 << ((x >> 2) + (z >> 2) * 2 + (y >> 2) * 4));
+        }
+        data[MASK_START] = (int) pairs;
+        data[MASK_START + 1] = (int) (pairs >>> 32);
+        data[MASK_START + 2] = octants;
     }
 
     private static void put(int[] data, int i, int material, int light) {
@@ -190,32 +275,46 @@ final class LodBrickMap {
         data[256 + (i >> 2)] |= light << ((i & 3) * 8);
     }
 
-    void retain(LongPredicate keep) {
-        for (long key : hashes.keySet().toLongArray()) {
-            if (keep.test(key)) continue;
-            int level = LodClipmap.level(key);
-            int index =
-                    LodClipmap.slot(
-                            sectionCount,
-                            level,
-                            SectionPos.x(key),
-                            LodClipmap.y(key, minSection),
-                            SectionPos.z(key));
-            remove(index, level, directory.get(index));
+    void compactBricks(int count) {
+        int[] moved = mixed.compact(count);
+        int end = mixed.size();
+        stacks.remap(
+                stack -> {
+                    boolean changed = false;
+                    for (int i = 0; i < 8; i++) {
+                        if (stack[i] >= 0) continue;
+                        int slot = stack[i] & SLOT_MASK;
+                        if (slot < end) continue;
+                        stack[i] = (stack[i] & ~SLOT_MASK) | moved[slot - end];
+                        changed = true;
+                    }
+                    if (stack[9] > end) {
+                        stack[9] = moved[stack[9] - end - 1] + 1;
+                        changed = true;
+                    }
+                    return changed;
+                });
+    }
+
+    void retire(LongConsumer retired, LongPredicate keep) {
+        for (var keys = hashes.keySet().iterator(); keys.hasNext(); ) {
+            long key = keys.nextLong();
+            if (!keep.test(key)) retired.accept(key);
         }
     }
 
-    private void remove(int index, int level, int[] entry) {
-        int slot = (entry[3] - 1) / stacks.stride;
+    void remove(long key) {
+        if (hashes.remove(key) == 0) return;
+        int level = LodClipmap.level(key);
+        int x = SectionPos.x(key), y = LodClipmap.y(key, minSection), z = SectionPos.z(key);
+        int slot = (pointer(level, x, y, z, 0) - 1) / stacks.stride;
         int[] stack = stacks.get(slot);
         for (int i = 0; i < 8; i++) if (stack[i] < 0) mixed.release(stack[i] & SLOT_MASK);
         if (stack[8] != 0) tints.release((stack[8] - 1) / tints.stride);
         if (stack[9] != 0) mixed.release(stack[9] - 1);
         stacks.release(slot);
-        mask(level, entry[0], entry[1], entry[2], false);
-        hashes.remove(LodClipmap.key(level, entry[0], entry[1], entry[2], minSection));
+        if (stack[8] == 0) air(level, x, y, z, -1);
         if (level != 0) coarseCount--;
-        directory.set(index, null);
     }
 
     // Sodium implements the same LevelRenderer readiness query.

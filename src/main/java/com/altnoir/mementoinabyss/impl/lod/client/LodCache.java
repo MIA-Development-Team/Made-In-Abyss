@@ -89,7 +89,7 @@ final class LodCache implements AutoCloseable {
         if (read == null) return false;
         var batch = read.batch;
         int end = Math.min(cursor + 16, read.hits.size());
-        while (cursor < end) context.seed(batch.id(), read.hits.get(cursor++));
+        while (cursor < end) context.publish(batch.id(), read.hits.get(cursor++));
         if (cursor == read.hits.size()) {
             ClientPacketDistributor.sendToServer(
                     new LodCachePayload.Reply(

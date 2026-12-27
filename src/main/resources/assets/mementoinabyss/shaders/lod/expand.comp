@@ -1,0 +1,32 @@
+// One invocation owns an entire line. Grow X, then Y, then Z. A neighboring
+// slice can only extend the box if it covers both extents on each earlier axis.
+layout(local_size_x = 64) in;
+layout(location = 0) uniform int Axis;
+
+bool covers(uint other, uint box) {
+    if ((other & EMPTY_BOX) == 0u) return false;
+    for (int bit = 0; bit < Axis * 10; bit += 5) {
+        if (((other >> bit) & 31u) < ((box >> bit) & 31u)) return false;
+    }
+    return true;
+}
+
+void main() {
+    int source = int(gl_WorkGroupID.y);
+    int a = int(gl_LocalInvocationID.x);
+    int b = int(gl_WorkGroupID.x);
+    int start = Axis == 0 ? (a << 6) + (b << 12) : Axis == 1 ? a + (b << 6) : a + (b << 12);
+    int stride = Axis == 0 ? 1 : Axis == 1 ? 4096 : 64;
+    for (int side = 0; side < 2; side++) {
+        uint previous = 0u;
+        uint span = 0u;
+        for (int j = 0; j < GRID_SIDE; j++) {
+            int i = start + (side == 0 ? j : GRID_SIDE - 1 - j) * stride;
+            uint box = gridWords[boxIndex(source, i)];
+            span = covers(previous, box) ? min(span + 1u, 31u) : 0u;
+            if (span != 0u) gridWords[boxIndex(source, i)] = box | (span << (Axis * 10 + side * 5));
+            previous = box;
+        }
+        memoryBarrierBuffer();
+    }
+}

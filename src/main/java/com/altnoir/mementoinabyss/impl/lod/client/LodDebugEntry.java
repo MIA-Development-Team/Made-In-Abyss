@@ -73,14 +73,15 @@ public final class LodDebugEntry implements DebugScreenEntry {
             displayer.addLine(
                     String.format(
                             Locale.ROOT,
-                            "LOD view [%.1f, %.1f, %.1f]  focal %.0f px  target %.0f px  L0 budget"
-                                    + " %d",
+                            "LOD view [%.1f, %.1f, %.1f]  focal %.0f px  target %.0f px  stream"
+                                    + " %d%%  budget %.0f MiB",
                             view.x(),
                             view.y(),
                             view.z(),
                             view.pixelScale(),
                             LodView.TARGET_CELL_PIXELS,
-                            view.base()));
+                            view.projection().detail(),
+                            LodRenderer.budgetBytes() / 1048576.0));
         displayer.addLine(
                 String.format(
                         Locale.ROOT,

@@ -1,0 +1,25 @@
+// lod_grid.glsl is shared with the fragment programs.
+layout(local_size_x = 8, local_size_y = 4, local_size_z = 4) in;
+layout(location = 0) uniform ivec4 Center; // Absolute camera section, level count.
+layout(location = 1) uniform ivec4 Table;
+layout(location = 2) uniform int Source;
+
+void main() {
+    ivec3 p = ivec3(gl_GlobalInvocationID.xzy);
+    ivec3 q = Center.xyz - 32 + p;
+    int index = gridIndex(p);
+    ivec4 pages = ivec4(0);
+    bool empty = true;
+    for (int level = 0; level < Center.w; level++) {
+        int ptr = page(Table, q >> level, level);
+        if (level < 4) pages[level] = ptr;
+        if (ptr != 0 && tags[Table.y + ptr - 1 + 8] != 0) empty = false;
+    }
+    bool covered = q.y >= 0 && q.y < Table.w && nativeSection(Table, q);
+    bool skip = empty || covered;
+    gridWords[boxIndex(Source, index)] = skip ? EMPTY_BOX : 0u;
+    if (skip) return;
+    for (int level = 0; level < min(Center.w, 4); level++) {
+        gridWords[pathIndex(Source, index, level)] = selectPath(Table, q, level, Center.w, pages);
+    }
+}

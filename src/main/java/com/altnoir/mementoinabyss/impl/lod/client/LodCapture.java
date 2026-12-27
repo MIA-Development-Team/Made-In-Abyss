@@ -6,10 +6,10 @@ import com.altnoir.mementoinabyss.MementoInAbyss;
 import com.altnoir.mementoinabyss.foundation.concurrent.MiaExecutors;
 import com.altnoir.mementoinabyss.impl.lod.LodLightLayers;
 import com.altnoir.mementoinabyss.impl.lod.LodSection;
-import com.altnoir.mementoinabyss.impl.lod.LodView;
 import com.altnoir.mementoinabyss.impl.lod.network.LodBatchPayload.Section;
 import com.altnoir.mementoinabyss.infrastructure.worldgen.lighting.RegionalSkyLight;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongSet;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
@@ -74,9 +74,9 @@ final class LodCapture {
         return false;
     }
 
-    void tick(ClientLevel level, LocalPlayer player, int radius) {
+    void tick(ClientLevel level, LocalPlayer player, LongSet requested) {
+        if (requested.isEmpty()) return;
         var center = player.chunkPosition();
-        var position = player.position();
         minSection = level.getMinSectionY();
         captured.keySet()
                 .removeIf(
@@ -99,19 +99,14 @@ final class LodCapture {
                             .lightOnInColumn(SectionPos.asLong(pos.x(), 0, pos.z()))) continue;
                     if (jobs.stream().anyMatch(job -> job.chunk == chunk)) continue;
                     var seen = captured.computeIfAbsent(key, unused -> new BitSet());
-                    double x = pos.getMinBlockX(),
-                            z = pos.getMinBlockZ(),
-                            reach = radius + LodView.GUARD_BLOCKS;
-                    double offsetX = Math.max(0, Math.abs(position.x - x - 8) - 8);
-                    double offsetZ = Math.max(0, Math.abs(position.z - z - 8) - 8);
-                    double remaining = reach * reach - offsetX * offsetX - offsetZ * offsetZ;
+                    // Real chunks supply the same visible L0 pages as a remote read.
+                    // Do not copy an entire shaft column just because it is nearby.
                     BitSet wanted = new BitSet();
                     for (int i = seen.nextClearBit(0);
                             i < level.getSectionsCount();
                             i = seen.nextClearBit(i + 1)) {
-                        int y = (minSection + i) * 16;
-                        double dy = Math.max(0, Math.abs(position.y - y - 8) - 8);
-                        if (dy * dy <= remaining) wanted.set(i);
+                        if (requested.contains(SectionPos.asLong(pos.x(), minSection + i, pos.z())))
+                            wanted.set(i);
                     }
                     if (wanted.isEmpty()) continue;
                     seen.or(wanted);
